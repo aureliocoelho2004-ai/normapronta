@@ -17,8 +17,9 @@
   const MESES = { janeiro:'jan.', fevereiro:'fev.', 'março':'mar.', marco:'mar.', abril:'abr.', maio:'maio', junho:'jun.', julho:'jul.', agosto:'ago.', setembro:'set.', outubro:'out.', novembro:'nov.', dezembro:'dez.' };
 
   const PRE_TITLES = /^(RESUMO|ABSTRACT|RESUMEN|R[ÉE]SUM[ÉE]|SUM[ÁA]RIO|AGRADECIMENTOS?|LISTA D[EO]S? .+|ERRATA|DEDICAT[ÓO]RIA|EP[ÍI]GRAFE|FOLHA DE APROVA[ÇC][ÃA]O)$/i;
-  const POST_TITLES = /^(REFER[ÊE]NCIAS( BIBLIOGR[ÁA]FICAS)?|BIBLIOGRAFIA|GLOSS[ÁA]RIO|AP[ÊE]NDICES?(\s+[A-Z])?(\s*[–—-].*)?|ANEXOS?(\s+[A-Z])?(\s*[–—-].*)?|[ÍI]NDICE)$/i;
-  const REF_TITLE = /^(REFER[ÊE]NCIAS( BIBLIOGR[ÁA]FICAS)?|BIBLIOGRAFIA)$/i;
+  const POST_TITLES = /^(REFER[ÊE]NCIAS?( BIBLIOGR[ÁA]FICAS?)?|REFERENCIA[LIS]* BIBLIOGR[ÁA]FICOS?|BIBLIOGRAFIA|GLOSS[ÁA]RIO|AP[ÊE]NDICES?(\s+[A-Z])?(\s*[–—-].*)?|ANEXOS?(\s+[A-Z])?(\s*[–—-].*)?|[ÍI]NDICE)$/i;
+  const REF_TITLE = /^(REFER[ÊE]NCIAS?( BIBLIOGR[ÁA]FICAS?)?|REFERENCIA[LIS]* BIBLIOGR[ÁA]FICOS?|BIBLIOGRAFIA)$/i;
+  const REF_WRONG = /^(\d{1,2}(?:\.\d{1,2})*\s+)?(REFER[ÊE]NCIAS?\s+BIBLIOGR[ÁA]FICAS?|REFERENCIA[LIS]*\s+BIBLIOGR[ÁA]FICOS?|REFER[ÊE]NCIA)$/i;
   const CAPTION = /^(Figura|Tabela|Quadro|Gr[áa]fico|Ilustra[çc][ãa]o|Fotografia|Mapa|Desenho|Esquema|Fluxograma|Organograma|Imagem|Diagrama|Planta|Retrato|Prancha|Lâmina)\s+\d+/i;
   const SOURCE = /^(Fonte|Fontes|Nota|Notas|Legenda)\s*:/i;
   const SOURCE_SELF = /^(Fonte|Fontes)\s*:\s*(o\s+|a\s+)?(pr[óo]prio\s+|pr[óo]pria\s+)?(autor|autora|autores|autoras|autoria\s+pr[óo]pria|elaborad[oa]\s+pel[oa]s?\s+(pr[óo]pri[oa]s?\s+)?autor(a|es|as)?|dados\s+da\s+pesquisa\s+\(?autor)[^.]*\.?\s*$/i;
@@ -237,6 +238,8 @@
     const lvStyle = headingLevelFromStyle(p, rep);
     const bare = t.replace(/[.:]\s*$/, '').trim();
     if (PRE_TITLES.test(bare) && (isUpper(bare) || lvStyle || isBoldPara(p))) return { kind: 'pre', level: 1 };
+    const bareNoNum = bare.replace(/^\d{1,2}(?:\.\d{1,2})*\s+/, '');
+    if (bareNoNum !== bare && REF_TITLE.test(bareNoNum) && (isUpper(bareNoNum) || lvStyle || isBoldPara(p))) return { kind: 'post', level: 1, refs: true };
     if (POST_TITLES.test(bare) && (isUpper(bare.split(/\s+[–—-]\s+/)[0]) || lvStyle || isBoldPara(p))) return { kind: 'post', level: 1, refs: REF_TITLE.test(bare) };
     const t0 = t.length < 100 ? t.replace(/\s*[.:]$/, '') : t;
     const m = t0.match(/^(\d{1,2}(?:\.\d{1,2}){0,4})(?:\.\s*|\s*[-–—)]\s*|\s+)(\p{L}.*)$/u);
@@ -508,7 +511,7 @@
     const DP = env.DOMParser, XS = env.XMLSerializer;
     const parse = s => new DP().parseFromString(s, 'application/xml');
     const ser = d => new XS().serializeToString(d);
-    const rep = { changes: {}, warnings: [], surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
+    const rep = { changes: {}, warnings: [], notes: [], surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
       diag: { pageSize: false, margins: false, marginsTxt: '', paraTotal: 0, paraWrong: 0, paraFont: 0, paraSpacing: 0, paraAlign: 0, paraIndent: 0,
         headings: 0, headNoStyle: 0, citUpper: 0, citItalic: 0, quotes: 0, figs: 0, refs: 0, refsOrder: false, refNoEmph: 0, pageNum: 'ok', blank: 0, capitulo: 0, defaultFont: '' } };
     const inc = (k, n = 1) => { rep.changes[k] = (rep.changes[k] || 0) + n; };
@@ -633,6 +636,7 @@
       if (manualToc.has(p)) {
         const e = manualToc.get(p); const lv = Math.min(5, e.num ? e.num.split('.').length : 1);
         cleanRuns(p, o);
+        if (REF_WRONG.test(((e.num ? e.num + ' ' : '') + e.label).trim()) || REF_TITLE.test(e.label.trim()) && e.num) { e.num = ''; e.label = 'REFERÊNCIAS'; }
         replaceAllText(p, (e.num ? e.num + ' ' : '') + e.label);
         all(p, 'r').forEach(r => { all(r, 'tab').concat(all(r, 'ptab')).forEach(t => t.parentNode.removeChild(t)); ['b', 'i', 'caps', 'u'].forEach(k => delProp(kid(r, 'rPr'), k)); });
         const runs = all(p, 'r'), last = runs[runs.length - 1];
@@ -669,6 +673,12 @@
         }
         if (h.kind === 'post') {
           region = h.refs ? 'refs' : 'post';
+          if (h.refs && REF_WRONG.test(tt.replace(/[.:]\s*$/, '')) || (h.refs && /^\d/.test(tt) && !/BIBLIOGRAFIA/i.test(tt))) {
+            const old = tt.replace(/[.:]\s*$/, '');
+            replaceAllText(p, 'REFERÊNCIAS'); rep.diag.refTitle = old;
+            rep.notes.push('O título “' + old + '” foi trocado por “REFERÊNCIAS”, sem número: é o nome que a ABNT NBR 14724:2024 dá a esse elemento pós-textual obrigatório. ' + (/REFERENCIA[LIS]/i.test(old) ? '“Referencial bibliográfico” não é um nome previsto na norma.' : /BIBLIOGR/i.test(old) ? '“Referências bibliográficas” é a forma antiga: a lista inclui sites, leis e outros documentos, não só livros.' : 'Na norma, esse título não leva número de seção.'));
+            inc('Título da lista corrigido para “REFERÊNCIAS” (NBR 14724:2024)');
+          }
           stripRunEmphasisForHeading(p);
           setPara(p, { style: ids.h[1], pageBreak: o.pageBreaks, ind: null, jc: 'center' });
           trimTrailingDot(p);
