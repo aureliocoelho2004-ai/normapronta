@@ -515,7 +515,7 @@
     const DP = env.DOMParser, XS = env.XMLSerializer;
     const parse = s => new DP().parseFromString(s, 'application/xml');
     const ser = d => new XS().serializeToString(d);
-    const rep = { changes: {}, warnings: [], notes: [], detect: { multiTitle: 0, footLong: 0, cip: false }, surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
+    const rep = { changes: {}, warnings: [], notes: [], suggest: [], detect: { multiTitle: 0, footLong: 0, cip: false }, surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
       diag: { pageSize: false, margins: false, marginsTxt: '', paraTotal: 0, paraWrong: 0, paraFont: 0, paraSpacing: 0, paraAlign: 0, paraIndent: 0,
         headings: 0, headNoStyle: 0, citUpper: 0, citItalic: 0, quotes: 0, figs: 0, refs: 0, refsOrder: false, refNoEmph: 0, pageNum: 'ok', blank: 0, capitulo: 0, defaultFont: '' } };
     const inc = (k, n = 1) => { rep.changes[k] = (rep.changes[k] || 0) + n; };
@@ -628,6 +628,7 @@
       const inTbl = ancestor(p, 'tbl'), inBox = ancestor(p, 'txbxContent');
       const t = pText(p), tt = t.trim();
       if (idx === firstText) region = 'text';
+      p._region = region;
       const h = info.get(p);
 
       if (inBox) { cleanRuns(p, o); continue; }
@@ -898,6 +899,67 @@
         }
       }
       if (moved) inc('Local e ano no pé da capa e da folha de rosto (NBR 14724:2024)');
+    }
+
+    // ---------- sugestões de texto: só aplicadas com o aceite do cliente ----------
+    {
+      const want = new Set(o.applySuggest || []);
+      const live = paras.filter(x => x.parentNode && !ancestor(x, 'txbxContent') && !isToc(x) && !all(x, 'instrText').length);
+      const S = {}; const add = (key, label, ex) => { (S[key] = S[key] || { key, label, count: 0, ex: [] }).count++; if (ex && S[key].ex.length < 2) S[key].ex.push(ex); };
+      // procura no texto inteiro do parágrafo (mesmo dividido em vários trechos) e edita só o que mudou
+      const edit = (x, re, fn, key, label) => {
+        const ts = textNodes(x); if (!ts.length) return;
+        const offs = []; let full = ''; ts.forEach(t => { offs.push(full.length); full += t.textContent; });
+        const hits = [];
+        full.replace(re, (...m) => { const idx = m[m.length - 2], r = fn(...m); if (r !== m[0]) hits.push([idx, idx + m[0].length, r]); return m[0]; });
+        if (!hits.length) return;
+        const show = (a, b, r) => { const L = Math.max(0, a - 18), R = Math.min(full.length, b + 18); return '…' + full.slice(L, R).replace(/ {2,}/g, m => '·'.repeat(m.length)) + '… → …' + (full.slice(L, a) + r + full.slice(b, R)) + '…'; };
+        hits.forEach(([a, b, r]) => add(key, label, show(a, b, r)));
+        if (!want.has(key)) return;
+        const nodeAt = pos => { let i = 0; while (i + 1 < ts.length && offs[i + 1] <= pos) i++; return i; };
+        for (const [a, b, r] of hits.slice().reverse()) {
+          const i = nodeAt(a), j = nodeAt(Math.max(a, b - 1));
+          if (i === j) { const t = ts[i].textContent; ts[i].textContent = t.slice(0, a - offs[i]) + r + t.slice(b - offs[i]); }
+          else { ts[i].textContent = ts[i].textContent.slice(0, a - offs[i]) + r; for (let k = i + 1; k < j; k++) ts[k].textContent = ''; ts[j].textContent = ts[j].textContent.slice(b - offs[j]); }
+          setPreserve(ts[i]); setPreserve(ts[j]);
+        }
+      };
+      const keepCase = (src, dst) => src === src.toUpperCase() ? dst.toUpperCase() : src[0] === src[0].toUpperCase() ? dst[0].toUpperCase() + dst.slice(1) : dst;
+      const CAP = { neste: 'nesta', deste: 'desta', no: 'na', do: 'da', este: 'esta', esse: 'essa', nesse: 'nessa', desse: 'dessa', 'próximo': 'próxima', proximo: 'próxima', primeiro: 'primeira', segundo: 'segunda', terceiro: 'terceira', quarto: 'quarta', quinto: 'quinta', 'último': 'última', ultimo: 'última', o: 'a', um: 'uma', cada: 'cada', os: 'as', nos: 'nas', dos: 'das', pelo: 'pela', ao: 'à', aos: 'às', seguinte: 'seguinte', presente: 'presente' };
+      const PART = /^(da|de|do|das|dos|e|di|du|van|von|del)$/i;
+      for (const x of live) {
+        const inTbl = !!ancestor(x, 'tbl');
+        // espaços duplos entre palavras e espaço antes de pontuação
+        edit(x, /(\S) {2,}(?=\S)/g, (m, a) => a + ' ', 'dupspace', 'Espaços duplos entre palavras');
+        if (!inTbl) edit(x, /([\p{L}\d”"')\]]) +([,.;:!?])(?=\s|$)/gu, (m, a, b) => a + b, 'spacepunct', 'Espaço antes de vírgula, ponto ou dois-pontos');
+        if (x._region === 'text' || x._region === 'post') {
+          // “capítulo” referindo-se à estrutura do trabalho → “seção” (NBR 14724:2024)
+          edit(x, /\b(neste|deste|no|do|este|esse|nesse|desse|pr[óo]ximo|primeiro|segundo|terceiro|quarto|quinto|[úu]ltimo|o|um|cada|os|nos|dos|pelo|ao|aos|seguinte|presente)(\s+)(cap[íi]tulos?)\b/giu,
+            (m, d, sp, c) => { const dd = CAP[d.toLowerCase()]; if (!dd) return m; return keepCase(d, dd) + sp + keepCase(c, /s$/i.test(c) ? 'seções' : 'seção'); }, 'capitulo', '“Capítulo” trocado por “seção”, como a NBR 14724:2024 chama as divisões do trabalho');
+        }
+        if (x._region === 'pre') {
+          // palavra de modelo esquecida antes do nome do orientador
+          edit(x, /(\b(?:Prof(?:a|ª)?\.?|Professor(?:a)?|Dr(?:a|ª)?\.?)\s+)(T[íi]tulo|Nome)\s+(?=\p{Lu})/gu, (m, a) => a, 'placeholder', 'Palavra de modelo esquecida antes do nome do orientador');
+          // nome do orientador com sobrenome em minúscula
+          edit(x, /(\b(?:Prof(?:a|ª)?\.?|Professor(?:a)?)\s+(?:(?:Dr|Dra|Me|Ma|Esp)(?:a|ª)?\.?\s+)?)((?:\p{L}+\s+){1,6}\p{L}+)(?=\s*(?:,|\.|$|\s+como\b|\s+e\s+co))/gu,
+            (m, a, nm) => { const w = nm.split(/\s+/); if (!/^\p{Lu}/u.test(w[0])) return m; return a + w.map(z => PART.test(z) ? z.toLowerCase() : z[0].toUpperCase() + z.slice(1)).join(' '); }, 'namecase', 'Nome do orientador com inicial minúscula');
+        }
+      }
+      // título x natureza do trabalho: “Interno” num, “Externo” no outro
+      const preP = live.filter(x => x._region === 'pre');
+      const nat = preP.find(x => /apresentad[oa]|requisito|obten[çc][ãa]o do t[íi]tulo/i.test(pText(x)));
+      if (nat) {
+        const others = preP.filter(x => x !== nat).map(x => pText(x)).join(' ');
+        for (const [a, b] of [['intern', 'extern'], ['extern', 'intern']]) {
+          const reO = new RegExp('\\b' + a + '[oa]s?\\b', 'i'), reN = new RegExp('\\b' + b + '([oa]s?)\\b', 'gi');
+          if (reO.test(others) && !new RegExp('\\b' + b + '[oa]s?\\b', 'i').test(others) && reN.test(pText(nat)))
+            edit(nat, reN, (m, suf) => keepCase(m, a + suf), 'natureza', 'Natureza do trabalho diferente do título: igualar ao título');
+        }
+      }
+      // dedicatória e epígrafe não levam título
+      for (const x of live) if (x._region === 'pre' && /^(DEDICAT[ÓO]RIA|EP[ÍI]GRAFE)$/i.test(pText(x).trim())) { add('dedtitle', 'Título “Dedicatória/Epígrafe” retirado (esses elementos não levam título, NBR 14724:2024)', '“' + pText(x).trim() + '” → (sem título)'); if (want.has('dedtitle')) replaceAllText(x, ''); }
+      rep.suggest = Object.values(S);
+      for (const k of want) { const sg = S[k]; if (sg) { inc('Sugestão aceita: ' + sg.label, sg.count); rep.notes.push('Correção de texto aceita por você: ' + sg.label.replace(/\s*\([^)]*\)\s*$/, '') + (sg.count > 1 ? ' (' + sg.count + ' ocorrências).' : '.')); } }
     }
 
     // citações no texto (depois de conhecer os sobrenomes das referências)

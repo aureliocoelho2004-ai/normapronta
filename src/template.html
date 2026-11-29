@@ -194,6 +194,12 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         <div id="extraList"></div>
         <div class="actions" style="margin-top:10px"><button type="button" id="extraGo">Sim, ajustar</button><span class="note" id="extraMsg" style="align-self:center"></span></div>
       </div>
+      <div class="sum" id="sugBox" hidden>
+        <h3>Sugestões de texto</h3>
+        <p class="note" style="margin:4px 0 10px">Estas mudanças mexem no texto do aluno, por isso só entram com o aceite dele. A mensagem de diagnóstico já lista as sugestões. Se o cliente aceitar, clique no botão e o arquivo sai pronto.</p>
+        <div id="sugList"></div>
+        <div class="actions" style="margin-top:10px"><button type="button" id="sugGo">Cliente aceitou: aplicar e gerar o arquivo</button><span class="note" id="sugMsg" style="align-self:center"></span></div>
+      </div>
       <div class="sum">
         <h3>Mensagem para o cliente</h3>
         <p class="note" style="margin:4px 0 10px">Mostra o tamanho do problema, não o que corrigir. Os números saem do arquivo original, antes da formatação.</p>
@@ -446,6 +452,20 @@ function renderExtra(rep) {
   const pend = found.filter(x => !extra[x.key]).length;
   $('extraGo').hidden = !pend; $('extraMsg').textContent = pend ? '' : 'Ajustes aplicados. Confira na prévia.';
 }
+function renderSug(rep) {
+  const sg = rep.suggest || [], done = new Set(extra.applySuggest || []);
+  $('sugBox').hidden = !sg.length; if (!sg.length) return;
+  $('sugList').innerHTML = sg.map(x => '<label class="chk" style="padding:4px 0;align-items:flex-start"><input type="checkbox" data-s="' + x.key + '"' + (done.has(x.key) ? ' checked disabled' : ' checked') + '><span><b>' + esc(x.label) + '</b> (' + x.count + (x.count > 1 ? ' ocorrências' : ' ocorrência') + ')' + (done.has(x.key) ? ' <b>(aplicado)</b>' : '') + x.ex.map(e => '<br><small style="color:var(--mute,#666)">' + esc(e) + '</small>').join('') + '</span></label>').join('');
+  const pend = sg.filter(x => !done.has(x.key)).length;
+  $('sugGo').hidden = !pend; $('sugMsg').textContent = pend ? '' : 'Sugestões aplicadas. O arquivo já está pronto para baixar.';
+}
+$('sugGo').addEventListener('click', () => {
+  const keys = new Set(extra.applySuggest || []); let any = false;
+  document.querySelectorAll('#sugList input[data-s]:not(:disabled)').forEach(c => { if (c.checked) { keys.add(c.dataset.s); any = true; } });
+  if (!any) { $('sugMsg').textContent = 'Nada marcado.'; return; }
+  extra.applySuggest = [...keys]; $('sugMsg').textContent = 'Aplicando…';
+  $('opts').requestSubmit();
+});
 $('extraGo').addEventListener('click', () => {
   let any = false;
   document.querySelectorAll('#extraList input[data-k]:not(:disabled)').forEach(c => { if (c.checked) { extra[c.dataset.k] = true; any = true; } });
@@ -484,15 +504,17 @@ function renderSummary() {
     const done = Object.entries(lastRep.changes).filter(([k]) => !skip.test(k) && !/REFERÊNCIAS”/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k]) => k.replace(/\s*\([^)]*\)\s*$/, ''));
     let m = 'Oi' + (nome ? ', ' + nome : '') + '! Seu trabalho está pronto, formatado nas normas ABNT atualizadas (NBR 14724:2024, NBR 6023:2025 e NBR 10520:2023)' + ($('prof').value ? ' e no manual da sua instituição' : '') + '. Envio em Word (editável) e em PDF.\n\nO que foi ajustado:\n' + ['Página A4 e margens de 3 cm (superior e esquerda) e 2 cm (inferior e direita)'].concat(done).map(i => '• ' + i).join('\n');
     if ((lastRep.notes || []).length) m += '\n\nObservações:\n' + lastRep.notes.map(n => '• ' + n).join('\n');
-    m += '\n\nAo abrir o arquivo no Word, clique em “Sim” quando ele perguntar se quer atualizar os campos: assim o sumário confere com as páginas.\n\nO conteúdo do seu texto não foi alterado' + ((lastRep.notes || []).length ? ', exceto o que está nas observações acima' : '') + '. Qualquer dúvida, é só me chamar!';
+    m += '\n\nAo abrir o arquivo no Word, clique em “Sim” quando ele perguntar se quer atualizar os campos: assim o sumário confere com as páginas.\n\nO conteúdo do seu texto não foi alterado' + ((lastRep.notes || []).some(n => /aceita|trocado/.test(n)) ? ', exceto o que está nas observações acima' : '') + '. Qualquer dúvida, é só me chamar!';
     $('sumTxt').value = m; return;
   }
   let msg = 'Oi' + (nome ? ', ' + nome : '') + '! Fiz o diagnóstico do seu trabalho nas normas ABNT atualizadas (NBR 14724:2024, NBR 6023:2025 e NBR 10520:2023)' + ($('prof').value ? ' e no manual da sua instituição' : '') + '.\n\n';
   if (!total) msg += 'Boa notícia: encontrei poucos pontos fora da norma. Posso fazer uma revisão final de formatação para você entregar com segurança.';
   else msg += 'Encontrei ' + plural(total, 'ponto', 'pontos') + ' fora da norma:\n\n' + items.map(i => '• ' + i).join('\n');
+  const sgs = (lastRep.suggest || []).filter(x => !(extra.applySuggest || []).includes(x.key));
+  if (sgs.length) msg += '\n\nTambém encontrei pontos no texto que posso corrigir, só se você autorizar:\n' + sgs.map(x => '• ' + x.label + (x.count > 1 ? ' (' + x.count + ' vezes)' : '')).join('\n') + '\nSe quiser essas correções, é só responder “pode corrigir”.';
   if ($('sumPrice').checked) {
     const q = currentQuote();
-    msg += '\n\nA correção completa sai por ' + fmt(q.total) + ' no plano ' + q.plan.nome + ' (' + plural(q.pages, 'página', 'páginas') + '), com entrega em Word e PDF. Não altero nada do conteúdo do seu texto.';
+    msg += '\n\nA correção completa sai por ' + fmt(q.total) + ' no plano ' + q.plan.nome + ' (' + plural(q.pages, 'página', 'páginas') + '), com entrega em Word e PDF. ' + (sgs.length ? 'O conteúdo do seu texto só muda se você autorizar.' : 'Não altero nada do conteúdo do seu texto.') + '';
   }
   msg += '\n\nQuer que eu comece?';
   $('sumTxt').value = msg;
@@ -506,7 +528,7 @@ $('sumCopy').addEventListener('click', async () => {
 });
 
 function show(rep) {
-  lastRep = rep; renderExtra(rep);
+  lastRep = rep; renderExtra(rep); renderSug(rep);
   const s = rep.stats;
   $('big').innerHTML = [['Páginas (estim.)', s.paginasEstimadas], ['Títulos', s.titulos], ['Referências', s.referencias], ['Ajustes', Object.values(rep.changes).reduce((a, b) => a + b, 0)]]
     .map(([l, v]) => '<div><strong>' + v + '</strong>' + l + '</div>').join('');
