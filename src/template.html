@@ -122,7 +122,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
           <label for="manualFile" class="btn ghost" id="readManual" tabindex="0" role="button">Ler manual ou modelo</label>
         </div>
         <input type="file" id="manualFile" class="vh" tabindex="-1" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-        <p class="note" style="margin-top:8px">Envie o manual ou o modelo de trabalho da faculdade, em PDF ou Word. O app reconhece qual dos dois é: no manual, lê as regras escritas; no modelo, lê a formatação do próprio arquivo. Confira e salve como perfil.</p>
+        <p class="note" style="margin-top:8px">Envie o manual ou o modelo de trabalho da faculdade, em PDF ou Word. Clique no botão ou arraste o arquivo para este quadro. O app reconhece qual dos dois é: no manual, lê as regras escritas; no modelo, lê a formatação do próprio arquivo. Confira e salve como perfil.</p>
         <div id="manualOut" class="manual" aria-live="polite"></div>
         <details id="rulesBox">
           <summary>Ver e ajustar as regras</summary>
@@ -339,6 +339,11 @@ $('delProf').addEventListener('click', () => {
   delete profiles[n]; delete $('delProf').dataset.confirm; store.set('profiles', profiles); store.set('lastProf', ''); writeRules(ABNT); $('profName').value = ''; fillProfiles('');
   $('profMsg').textContent = 'Perfil “' + n + '” excluído.';
 });
+// também dá para arrastar o manual/modelo para o quadro de regras
+{ const box = document.querySelector('fieldset.rules');
+  ['dragenter', 'dragover'].forEach(ev => box.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); box.style.outline = '2px dashed var(--ink)'; }));
+  ['dragleave', 'drop'].forEach(ev => box.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); box.style.outline = ''; }));
+  box.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (!f) return; const dt = new DataTransfer(); dt.items.add(f); $('manualFile').files = dt.files; $('manualFile').dispatchEvent(new Event('change')); }); }
 $('readManual').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('manualFile').click(); } });
 $('manualFile').addEventListener('change', async () => {
   const f = $('manualFile').files[0]; if (!f) return;
