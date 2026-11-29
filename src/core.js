@@ -617,7 +617,7 @@
     }
 
     // capa e folha de rosto: espaço simples para caberem cada uma na sua página
-    const coverEnd = (() => { const fp = paras.findIndex(p => (info.get(p) && info.get(p).kind === 'pre') || manualToc.has(p)); return fp >= 0 ? fp : Math.max(0, firstText); })();
+    const coverEnd = (() => { const fp = paras.findIndex(p => (info.get(p) && info.get(p).kind === 'pre') || manualToc.has(p) || (isToc(p) && /^SUM[ÁA]RIO$/i.test(pText(p).trim()))); return fp >= 0 ? fp : Math.max(0, firstText); })();
     let region = hasPre ? 'pre' : 'text';
     let preTitle = '', refParas = [];
     let sawTocField = paras.some(p => all(p, 'instrText').some(i => /\bTOC\b/.test(i.textContent)));
@@ -662,6 +662,13 @@
           inc('Sumário convertido em sumário automático do Word (páginas atualizadas ao abrir)');
         }
         inc('Sumário ajustado (NBR 6027): títulos alinhados e páginas com pontilhado');
+        continue;
+      }
+      if (isToc(p) && /^SUM[ÁA]RIO$/i.test(tt)) {
+        // título “SUMÁRIO” dentro do bloco de sumário do Word: também começa em página nova, centralizado
+        preTitle = 'SUMÁRIO'; stripRunEmphasisForHeading(p);
+        setPara(p, { style: ids.pre, pageBreak: o.pageBreaks, ind: null, jc: 'center', outline: null });
+        inc('Títulos sem indicativo numérico centralizados (NBR 6024)');
         continue;
       }
       if (isToc(p)) { cleanRuns(p, o); inc('Sumário ajustado'); continue; }
@@ -852,6 +859,47 @@
         }
       }
     }
+    // capa e folha de rosto: local e ano no pé da página (quadro ancorado na margem inferior)
+    if (o.cityBottom !== false && coverEnd > 0) {
+      const pages = []; let cur = [];
+      for (let i = 0; i < coverEnd; i++) {
+        const x = paras[i]; if (!x.parentNode || ancestor(x, 'tbl') || ancestor(x, 'txbxContent')) continue;
+        if (kid(kid(x, 'pPr'), 'pageBreakBefore') && cur.length) { pages.push(cur); cur = []; }
+        cur.push(x);
+        if (kid(kid(x, 'pPr'), 'sectPr') || all(x, 'br').some(b => attr(b, 'type') === 'page')) { pages.push(cur); cur = []; }
+      }
+      if (cur.length) pages.push(cur);
+      const YEAR = /\b(19|20)\d{2}\b/;
+      let moved = 0;
+      for (const pg of pages) {
+        const full = pg.filter(x => pText(x).trim());
+        const last = full[full.length - 1]; if (!last) continue;
+        const lt = pText(last).trim(); if (!YEAR.test(lt) || lt.length > 40) continue;
+        const group = [last]; const prev = full[full.length - 2];
+        if (prev && !YEAR.test(pText(prev)) && pText(prev).trim().length <= 40 && !/apresentad|requisito|orienta/i.test(pText(prev)) && full.length > 2) group.unshift(prev);
+        // a página da capa precisa ter outro conteúdo acima
+        if (full.length <= group.length) continue;
+        const W = 11906 - o.MAR.left - o.MAR.right;
+        for (const g of group) {
+          if (all(g, 'br').some(b => attr(b, 'type') === 'page')) continue; // quebra de página dentro do quadro não funciona
+          setPara(g, { jc: 'center', ind: { left: 0, right: 0, firstLine: 0 } });
+          delProp(pPr(g), 'framePr');
+          insertOrdered(pPr(g), mk(doc, 'framePr', { w: W, wrap: 'notBeside', vAnchor: 'margin', hAnchor: 'margin', xAlign: 'center', yAlign: 'bottom' }), PPR_ORDER);
+          // a quebra de seção não pode ficar dentro do quadro: passa para um parágrafo vazio logo depois
+          const sx = kid(pPr(g), 'sectPr');
+          if (sx) {
+            const np = mk(doc, 'p'); const npp = pPr(np);
+            insertOrdered(npp, mk(doc, 'spacing', { before: 0, after: 0, line: 240, lineRule: 'auto' }), PPR_ORDER);
+            const rp = mk(doc, 'rPr'); rp.appendChild(mk(doc, 'sz', { val: 2 })); rp.appendChild(mk(doc, 'szCs', { val: 2 })); insertOrdered(npp, rp, PPR_ORDER);
+            pPr(g).removeChild(sx); insertOrdered(npp, sx, PPR_ORDER);
+            g.parentNode.insertBefore(np, g.nextSibling);
+          }
+          moved++;
+        }
+      }
+      if (moved) inc('Local e ano no pé da capa e da folha de rosto (NBR 14724:2024)');
+    }
+
     // citações no texto (depois de conhecer os sobrenomes das referências)
     if (o.citations) {
       for (const p of paras) if (p._needsCite && p.parentNode) { const n = fixCitations(p, rep); if (n) inc('Chamadas de autoria em maiúsculas e minúsculas (NBR 10520:2023)', n); }
