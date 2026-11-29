@@ -253,6 +253,18 @@ function pick(f) {
   file = f; $('fname').textContent = f.name + ' · ' + (f.size / 1024 / 1024).toFixed(1) + ' MB';
   $('filecard').classList.add('on'); $('dropTitle').textContent = 'Arquivo pronto'; $('dropSub').textContent = 'toque para trocar';
   $('go').disabled = false; $('status').textContent = /\.pdf$/i.test(f.name) ? 'PDF: o texto será extraído e montado num novo .docx (sem imagens e tabelas).' : '';
+  if (/\.docx$/i.test(f.name)) detectFont(f);
+}
+// mantém a fonte que o aluno já usa (Arial ou Times), a não ser que o perfil da instituição exija outra
+async function detectFont(f) {
+  try {
+    const z = await JSZip.loadAsync(f); const x = await z.file('word/document.xml').async('string');
+    let a = (x.match(/w:ascii="Arial"/g) || []).length, t = (x.match(/w:ascii="Times New Roman"/g) || []).length;
+    if (a + t < 5 && z.file('word/styles.xml')) { const st = await z.file('word/styles.xml').async('string'); const m = st.match(/<w:docDefaults>[\s\S]*?w:ascii="([^"]+)"/); if (m) { if (/Arial/.test(m[1])) a = 1; else if (/Times/.test(m[1])) t = 1; } }
+    if ($('prof') && $('prof').value) return;
+    const want = a > t ? 'Arial' : t > a ? 'Times New Roman' : null; if (!want) return;
+    const el = document.querySelector('[name=font][value="' + want + '"]'); if (el && !el.checked) { el.checked = true; $('status').textContent = 'Fonte do trabalho mantida: ' + want + ' (aceita pela ABNT).'; }
+  } catch (e) {}
 }
 sheet.addEventListener('click', () => inp.click());
 sheet.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inp.click(); } });
@@ -380,7 +392,7 @@ $('opts').addEventListener('submit', async e => {
     Object.assign(opts, rulesToOpts(readRules()));
     const rep = await NormaPronta.formatDocx(zip, opts, { DOMParser, XMLSerializer });
     if (isPdf) rep.warnings.unshift('Convertido de PDF: confira capa, quebras de parágrafo e reinsira imagens e tabelas a partir do original.');
-    outBlob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    outBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 }, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
     outName = file.name.replace(/\.(docx|pdf)$/i, '') + ' - ABNT.docx';
     show(rep);
     st.textContent = 'Pronto.';

@@ -192,8 +192,9 @@
       setProp(rpr, 'i', { val: 0 }, RPR_ORDER);
     });
     // TOC 1..5 (NBR 6027): mesma grafia dos títulos
+    ids.toc = [null];
     for (let lv = 1; lv <= 5; lv++) {
-      upsert('TOC' + lv, 'toc ' + lv, 'paragraph', (ppr, rpr, st) => {
+      ids.toc[lv] = upsert('TOC' + lv, 'toc ' + lv, 'paragraph', (ppr, rpr, st) => {
         insertOrdered(st, mk(sdoc, 'basedOn', { val: ids.normal }), STYLE_ORDER);
         setProp(ppr, 'tabs', null, PPR_ORDER);
         const tabs = kid(ppr, 'tabs'); tabs.appendChild(mk(sdoc, 'tab', { val: 'right', leader: 'dot', pos: 9061 }));
@@ -543,10 +544,55 @@
     const paras = bodyParas(body);
     rep.words = paras.reduce((a, p) => a + (pText(p).match(/\S+/g) || []).length, 0);
 
+    // sumário digitado à mão: linhas logo após "SUMÁRIO" que terminam com número de página
+    const manualToc = new Map();
+    {
+      const TOCLINE = /^(\d{1,2}(?:\.\d{1,2}){0,4})?\.?\s*(\p{L}.{0,160}?)[\s.…·_\-]*?(\d{1,4})$/u;
+      const si = paras.findIndex(p => !ancestor(p, 'tbl') && /^SUM[AÁ]RIO$/i.test(pText(p).trim()));
+      if (si >= 0) {
+        for (let j = si + 1; j < paras.length; j++) {
+          const p = paras[j]; if (ancestor(p, 'tbl') || ancestor(p, 'txbxContent')) break;
+          const t = pText(p).replace(/\t/g, ' ').trim();
+          if (!t) { if (kid(kid(p, 'pPr'), 'sectPr') && manualToc.size) break; continue; }
+          const m = t.match(TOCLINE); if (!m) break;
+          manualToc.set(p, { num: m[1] || '', label: m[2].replace(/[\s.…·_\-]+$/, ''), page: m[3] });
+          if (kid(kid(p, 'pPr'), 'sectPr')) break;
+        }
+        if (manualToc.size < 2) manualToc.clear();
+      }
+    }
+    // margens originais por seção: compensa recuos usados para simular margens (ex.: capa com margem 0)
+    const sectDelta = new Map();
+    {
+      const bodySect = kid(body, 'sectPr'); let group = [];
+      const flush = sp => {
+        const mg = kid(sp, 'pgMar'); if (!mg) { group = []; return; }
+        const dl = o.MAR.left - (+attr(mg, 'left') || 0), dr = o.MAR.right - (+attr(mg, 'right') || 0);
+        group.forEach(p => sectDelta.set(p, { dl, dr })); group = [];
+      };
+      paras.forEach(p => { if (ancestor(p, 'tbl') || ancestor(p, 'txbxContent')) return; group.push(p); const sp = kid(kid(p, 'pPr'), 'sectPr'); if (sp) flush(sp); });
+      if (bodySect) flush(bodySect);
+    }
+    const TEXTW = 11906 - o.MAR.left - o.MAR.right;
+    const fixIndents = p => {
+      const ind = kid(kid(p, 'pPr'), 'ind'); if (!ind) return;
+      const d = sectDelta.get(p) || { dl: 0, dr: 0 };
+      const get = ks => { for (const k of ks) { const v = attr(ind, k); if (v !== null && v !== '') return [k, +v]; } return null; };
+      const L = get(['left', 'start']), Rr = get(['right', 'end']);
+      let l = L ? L[1] : 0, r = Rr ? Rr[1] : 0, changed = false;
+      if (d.dl > 200 && L && l > 0) { l = Math.max(0, l - d.dl); changed = true; }
+      if (d.dr > 200 && Rr && r > 0) { r = Math.max(0, r - d.dr); changed = true; }
+      if (l + r > TEXTW * 0.6) { l = 0; r = 0; changed = true; }
+      if (!changed) return;
+      if (L) ind.setAttributeNS(W, 'w:' + L[0], String(l));
+      if (Rr) ind.setAttributeNS(W, 'w:' + Rr[0], String(r));
+      inc('Recuos da capa e folha de rosto ajustados às novas margens');
+    };
+
     // 1ª passada: títulos e regiões
     const info = new Map();
     let firstText = -1;
-    const isToc = p => { const s = attr(kid(kid(p, 'pPr'), 'pStyle'), 'val') || ''; const sdt = ancestor(p, 'sdt'); return /^TOC|^Sum[aá]rio\d|^toc/i.test(s) || (sdt && all(sdt, 'docPartGallery').some(g => /Table of Contents/i.test(attr(g, 'val')))); };
+    const isToc = p => { if (manualToc.has(p)) return true; const s = attr(kid(kid(p, 'pPr'), 'pStyle'), 'val') || ''; const sdt = ancestor(p, 'sdt'); return /^TOC|^Sum[aá]?rio\d|^toc/i.test(s) || (sdt && all(sdt, 'docPartGallery').some(g => /Table of Contents/i.test(attr(g, 'val')))); };
     paras.forEach((p, idx) => {
       if (ancestor(p, 'tbl') || ancestor(p, 'txbxContent') || isToc(p)) return;
       const t = pText(p);
@@ -563,6 +609,8 @@
       if (!paras.slice(0, limit).some(p => pText(p).trim() && !isToc(p))) o.hasCover = false;
     }
 
+    // capa e folha de rosto: espaço simples para caberem cada uma na sua página
+    const coverEnd = (() => { const fp = paras.findIndex(p => (info.get(p) && info.get(p).kind === 'pre') || manualToc.has(p)); return fp >= 0 ? fp : Math.max(0, firstText); })();
     let region = hasPre ? 'pre' : 'text';
     let preTitle = '', refParas = [];
     let sawTocField = paras.some(p => all(p, 'instrText').some(i => /\bTOC\b/.test(i.textContent)));
@@ -580,6 +628,32 @@
         cleanRuns(p, o, o.SM);
         setPara(p, { spacing: { before: 0, after: 0, line: 240 }, ind: { left: 0, right: 0, firstLine: 0 } });
         inc('Texto de tabelas e quadros em tamanho menor, espaço simples');
+        continue;
+      }
+      if (manualToc.has(p)) {
+        const e = manualToc.get(p); const lv = Math.min(5, e.num ? e.num.split('.').length : 1);
+        cleanRuns(p, o);
+        replaceAllText(p, (e.num ? e.num + ' ' : '') + e.label);
+        all(p, 'r').forEach(r => { all(r, 'tab').concat(all(r, 'ptab')).forEach(t => t.parentNode.removeChild(t)); ['b', 'i', 'caps', 'u'].forEach(k => delProp(kid(r, 'rPr'), k)); });
+        const runs = all(p, 'r'), last = runs[runs.length - 1];
+        const r2 = mk(doc, 'r'); if (last && kid(last, 'rPr')) r2.appendChild(kid(last, 'rPr').cloneNode(true));
+        r2.appendChild(mk(doc, 'tab')); const tn = mk(doc, 't'); tn.textContent = e.page; r2.appendChild(tn);
+        p.appendChild(r2);
+        setPara(p, { style: ids.toc[lv], ind: null, jc: null, spacing: null });
+        ['ind', 'jc', 'spacing', 'tabs'].forEach(k => delProp(pPr(p), k));
+        // vira um sumário automático do Word (campo TOC), que atualiza as páginas ao abrir
+        const keys = [...manualToc.keys()];
+        if (p === keys[0] && !sawTocField) {
+          const fr = (type) => { const r = mk(doc, 'r'); r.appendChild(mk(doc, 'fldChar', { fldCharType: type })); return r; };
+          const ir = mk(doc, 'r'), it = mk(doc, 'instrText'); it.setAttribute('xml:space', 'preserve'); it.textContent = ' TOC \\o "1-5" \\h \\z \\u '; ir.appendChild(it);
+          const firstRun = all(p, 'r')[0];
+          [fr('begin'), ir, fr('separate')].forEach(r => p.insertBefore(r, firstRun));
+        }
+        if (p === keys[keys.length - 1] && !sawTocField) {
+          const r = mk(doc, 'r'); r.appendChild(mk(doc, 'fldChar', { fldCharType: 'end' })); p.appendChild(r);
+          inc('Sumário convertido em sumário automático do Word (páginas atualizadas ao abrir)');
+        }
+        inc('Sumário ajustado (NBR 6027): títulos alinhados e páginas com pontilhado');
         continue;
       }
       if (isToc(p)) { cleanRuns(p, o); inc('Sumário ajustado'); continue; }
@@ -602,7 +676,7 @@
           inc('Títulos sem indicativo numérico centralizados (NBR 6024)');
           continue;
         }
-        if (region === 'pre' && h.kind !== 'num') { cleanRuns(p, o); continue; }
+        if (region === 'pre' && h.kind !== 'num') { cleanRuns(p, o); fixIndents(p); continue; }
         region = region === 'refs' || region === 'post' ? region : 'text';
         if (region !== 'text') { /* títulos dentro de apêndices */ }
         let headBad = h.kind === 'num' && !h.styled;
@@ -622,6 +696,8 @@
       // parágrafos comuns
       if (region === 'pre') {
         cleanRuns(p, o, o.SZ);
+        fixIndents(p);
+        if (idx < coverEnd) setPara(p, { spacing: { before: 0, after: 0, line: 240 } });
         if (/^(RESUMO|ABSTRACT|RESUMEN)/.test(preTitle) && tt) {
           setPara(p, { jc: 'both', ind: { left: 0, firstLine: 0 }, spacing: { before: 0, after: 0, line: o.LINE } });
           if (/^(palavras?-chave|keywords?|palabras clave)\s*:/i.test(tt)) { setPara(p, { spacing: { before: o.LINE, after: 0, line: o.LINE } }); inc('Resumo em parágrafo único, palavras-chave destacadas (NBR 6028)'); }
