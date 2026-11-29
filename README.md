@@ -34,3 +34,13 @@ O app (app.normaprontatcc.com.br) é protegido por senha pela Hostinger (Avança
 ## Versão offline
 
 `node src/build.js && node src/build-offline.js app/index.html NormaPronta-offline.html` gera um arquivo único com as bibliotecas embutidas (precisa das libs em /home/claude/abnt/node_modules). Não versionar o HTML gerado.
+
+## Bateria de testes (antes de publicar mudanças no formatador)
+
+`tests/` gera ~30 documentos com erros comuns de alunos (capa com linhas em branco, sumário digitado, títulos sem número ou com numeração automática, “CAPÍTULO 1”, citações em maiúsculas, referências bagunçadas, fotos soltas, tabelas, seção paisagem, duas colunas, notas, revisões, texto colado de PDF, logotipo no cabeçalho…) e confere cada resultado: abre sem erro, sem página em branco, texto preservado e na ordem, imagens/notas/tabelas preservadas, seções primárias no topo da página, numeração das páginas e formatar de novo não muda nada.
+
+    python3 tests/gen.py && python3 tests/gen2.py && pandoc tests/d05.md -o /home/claude/corpus/in/d05_notas_listas_tabela.docx
+    node tests/runcorpus.js            # VARIANT=perfil ou VARIANT=tudo testam perfil da faculdade e todos os ajustes/sugestões
+    python3 tests/verify.py
+
+Os arquivos reais de clientes usados nos testes ficam fora do repositório.

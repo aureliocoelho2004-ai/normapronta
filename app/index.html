@@ -599,13 +599,22 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
     if (bareNoNum !== bare && REF_TITLE.test(bareNoNum) && (isUpper(bareNoNum) || lvStyle || isBoldPara(p))) return { kind: 'post', level: 1, refs: true };
     if (POST_TITLES.test(bare) && (isUpper(bare.split(/\s+[–—-]\s+/)[0]) || lvStyle || isBoldPara(p))) return { kind: 'post', level: 1, refs: REF_TITLE.test(bare) };
     const t0 = t.length < 100 ? t.replace(/\s*[.:]$/, '') : t;
+    // “CAPÍTULO 1 – INTRODUÇÃO”: trata como seção primária 1 (a troca do texto fica como sugestão)
+    const mc = t0.match(/^CAP[ÍI]TULO\s+(\d{1,2}|[IVXL]{1,6})\b\s*[-–—:.]?\s*(.*)$/i);
+    if (mc && t0.length < 120 && (lvStyle || isBoldPara(p) || isUpper(t0))) {
+      const rn = s => { const v = { I: 1, V: 5, X: 10, L: 50 }; let n = 0; s = s.toUpperCase(); for (let i = 0; i < s.length; i++) { const a = v[s[i]], b = v[s[i + 1]] || 0; n += a < b ? -a : a; } return n; };
+      return { kind: 'num', level: 1, number: String(/^\d/.test(mc[1]) ? +mc[1] : rn(mc[1])), chapter: true, styled: !!lvStyle };
+    }
     const m = t0.match(/^(\d{1,2}(?:\.\d{1,2}){0,4})(?:\.\s*|\s*[-–—)]\s*|\s+)(\p{L}.*)$/u);
-    if (m && !/[.;,]$/.test(t0) && m[2].length < 140 && /^\p{Lu}/u.test(m[2])) {
+    if (m && !/[.;,?!]$/.test(t0) && m[2].length < 140 && /^\p{Lu}/u.test(m[2])) {
       const lv = m[1].split('.').length;
       if (lvStyle || isBoldPara(p) || isUpper(m[2]) || t.length < 90) return { kind: 'num', level: lv, number: m[1], styled: !!lvStyle };
     }
     if (lvStyle) return { kind: 'style', level: lvStyle };
     if (/^(\d+\s*[.\-–—)]?\s*)?INTRODU[ÇC][ÃA]O$/i.test(bare)) return { kind: 'style', level: 1 };
+    // linha curta toda em negrito, sem pontuação final: título sem número ou subtítulo (decidido depois)
+    if (isBoldPara(p) && t.length <= 90 && !/[.;,:]$/.test(t) && !/:\s/.test(t) && !CAPTION.test(t) && !SOURCE.test(t) && /\p{L}{3}/u.test(t))
+      return { kind: 'boldline', level: 1, caps: isUpper(t) };
     return null;
   }
 
@@ -751,6 +760,21 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
   }
 
   // ---------- citações (NBR 10520:2023) ----------
+  // substitui no texto inteiro do parágrafo, mesmo quando o trecho está dividido em vários pedaços (runs)
+  function replaceAcross(p, re, fn) {
+    const ts = all(p, 't').filter(t => !ancestor(t, 'txbxContent')); if (!ts.length) return 0;
+    const offs = []; let full = ''; ts.forEach(t => { offs.push(full.length); full += t.textContent; });
+    const hits = [];
+    full.replace(re, (...m) => { const idx = m[m.length - 2], r = fn(...m); if (r !== m[0]) hits.push([idx, idx + m[0].length, r]); return m[0]; });
+    const nodeAt = pos => { let i = 0; while (i + 1 < ts.length && offs[i + 1] <= pos) i++; return i; };
+    for (const [a, b, r] of hits.slice().reverse()) {
+      const i = nodeAt(a), j = nodeAt(Math.max(a, b - 1));
+      if (i === j) { const t = ts[i].textContent; ts[i].textContent = t.slice(0, a - offs[i]) + r + t.slice(b - offs[i]); }
+      else { ts[i].textContent = ts[i].textContent.slice(0, a - offs[i]) + r; for (let k = i + 1; k < j; k++) ts[k].textContent = ''; ts[j].textContent = ts[j].textContent.slice(b - offs[j]); }
+      ts[i].setAttribute('xml:space', 'preserve'); ts[j].setAttribute('xml:space', 'preserve');
+    }
+    return hits.length;
+  }
   function fixCitations(p, rep) {
     let n = 0;
     for (const t of textNodes(p)) {
@@ -760,8 +784,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       // narrativa: SILVA (2020) / SILVA et al. (2020)
       s = s.replace(/\b(\p{Lu}[\p{Lu}'’\-]{2,})(\s+et\s+al\.?)?(\s*\(\d{4})/gu, (m, w, ea, rest) => (rep.surnames.has(deaccent(w)) ? (rep.diag.citUpper++, titleCase(w)) : w) + (ea || '') + rest);
       s = s.replace(/\bet\s+al\b\.?/g, 'et al.').replace(/\bet al\.\./g, 'et al.');
-      // NBR 10520:2023: sem ponto final entre o trecho citado e a chamada: “... texto” (Silva, 2020, p. 3).
-      s = s.replace(/\.(["”])(\s*\([^()]{2,200}?\d{4}[a-z]?[^()]*\))\.?/g, (m, q, cit) => { rep.diag.citDot = (rep.diag.citDot || 0) + 1; return q + cit + '.'; });
+
       if (s !== o) { t.textContent = s; setPreserve(t); n++; }
     }
     // itálico em et al. e apud
@@ -790,17 +813,16 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       '<w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r></w:p></w:hdr>').replace(/w:hdr/g, 'w:' + tag);
   }
 
-  function fixSect(sp, o) {
-    kids(sp, 'headerReference').forEach(n => sp.removeChild(n));
-    kids(sp, 'footerReference').forEach(n => sp.removeChild(n));
-    delProp(sp, 'titlePg');
+  function fixSect(sp, o, keepRef) {
+    kids(sp, 'headerReference').concat(kids(sp, 'footerReference')).forEach(n => { if (!(keepRef && keepRef(n))) sp.removeChild(n); });
+    if (!kids(sp, 'headerReference').length && !kids(sp, 'footerReference').length) delProp(sp, 'titlePg');
     const old = kid(sp, 'pgSz');
     const land = old && attr(old, 'orient') === 'landscape';
     setProp(sp, 'pgSz', land ? { w: 16838, h: 11906, orient: 'landscape' } : { w: 11906, h: 16838 }, SECT_ORDER);
     // anverso: esquerda/superior 3 cm; direita/inferior 2 cm
     setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: Math.max(567, Math.min(1134, o.MAR.top - 400)), footer: Math.max(567, Math.min(1134, o.MAR.bottom - 400)), gutter: 0 }, SECT_ORDER);
     delProp(sp, 'pgNumType');
-    const cols = kid(sp, 'cols'); if (cols && +attr(cols, 'num') > 1) setProp(sp, 'cols', { space: 708 }, SECT_ORDER);
+    const cl = kids(sp, 'cols'); if (cl.some(c => +attr(c, 'num') > 1 || kids(c, 'col').length) || cl.length > 1) { cl.forEach(c => sp.removeChild(c)); insertOrdered(sp, mk(sp.ownerDocument, 'cols', { space: 708 }), SECT_ORDER); }
   }
 
   // ---------- diagnóstico (estado original, antes de formatar) ----------
@@ -877,6 +899,20 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
 
     const docFile = zip.file('word/document.xml');
     if (!docFile) throw new Error('Arquivo .docx inválido (word/document.xml não encontrado).');
+    // cabeçalhos/rodapés que têm imagem (logotipo da instituição) e não têm número de página: mantidos na capa
+    const logoRels = new Set();
+    try {
+      const rx = zip.file('word/_rels/document.xml.rels') ? await zip.file('word/_rels/document.xml.rels').async('string') : '';
+      for (const m of rx.matchAll(/<Relationship\b[^>]*>/g)) {
+        const id = (m[0].match(/Id="([^"]+)"/) || [])[1], tg = (m[0].match(/Target="([^"]+)"/) || [])[1];
+        if (!id || !tg || !/(header|footer)\d*\.xml$/.test(tg)) continue;
+        const f = zip.file('word/' + tg.replace(/^\/?word\//, '').replace(/^\//, ''));
+        const x = f ? await f.async('string') : '';
+        if (/<w:drawing|<w:pict/.test(x) && !/\bPAGE\b/.test(x)) logoRels.add(id);
+      }
+    } catch (e) { }
+    const isLogoRef = r => logoRels.has(r.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || attr(r, 'id'));
+    const keepLogoRefs = sp => kids(sp, 'headerReference').concat(kids(sp, 'footerReference')).forEach(r => { if (!logoRels.has(r.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || attr(r, 'id'))) r.parentNode.removeChild(r); });
     const doc = parse(await docFile.async('string'));
     let stylesXml = zip.file('word/styles.xml') ? await zip.file('word/styles.xml').async('string') :
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="' + W + '"/>';
@@ -909,7 +945,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
     // sumário digitado à mão: linhas logo após "SUMÁRIO" que terminam com número de página
     const manualToc = new Map();
     {
-      const TOCLINE = /^(\d{1,2}(?:\.\d{1,2}){0,4})?\.?\s*(\p{L}.{0,160}?)[\s.…·_\-]*?(\d{1,4})$/u;
+      const TOCLINE = /^(\d{1,2}(?:\.\d{1,2}){0,4})?\.?\s*(?:[-–—)]\s*)?(\p{L}.{0,160}?)[\s.…·_\-]*?(\d{1,4})$/u;
       const si = paras.findIndex(p => !ancestor(p, 'tbl') && /^SUM[AÁ]RIO$/i.test(pText(p).trim()));
       if (si >= 0) {
         for (let j = si + 1; j < paras.length; j++) {
@@ -997,6 +1033,25 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       if (h) info.set(p, h);
       if (firstText < 0 && h && h.level === 1 && (h.kind === 'num' || /^INTRODU/i.test(t.replace(/^[\d.\s]+/, '')))) firstText = idx;
     });
+    // “Referências” escrito sem destaque, logo antes de uma lista que parece de referências
+    {
+      const REFLIKE = /^\s*(\[\d+\]\s*|\d+[.)]\s+)?[A-ZÀ-Ý][A-ZÀ-Ý'\-]+(\s+[A-ZÀ-Ý'\-]+)*\s*,\s*\S|^\s*[A-ZÀ-Ý]{2,}[A-ZÀ-Ý ]*\.\s/;
+      paras.forEach((p, idx) => {
+        if (info.get(p) || ancestor(p, 'tbl')) return;
+        const t = pText(p).trim(); if (!/^(refer[êe]ncias(\s+bibliogr[áa]ficas)?|bibliografia)\s*:?$/i.test(t)) return;
+        const nx = paras.slice(idx + 1, idx + 6).find(x => pText(x).trim());
+        if (nx && REFLIKE.test(pText(nx))) info.set(p, { kind: 'post', level: 1, refs: true });
+      });
+    }
+    // linhas em negrito: título primário (trabalho sem números) ou subtítulo dentro da seção
+    {
+      const numbered = [...info.values()].some(h => h.kind === 'num' && h.level === 1);
+      paras.forEach((p, idx) => {
+        const h = info.get(p); if (!h || h.kind !== 'boldline') return;
+        if (firstText < 0 || idx <= firstText) { info.delete(p); return; }
+        info.set(p, !numbered && h.caps ? { kind: 'style', level: 1 } : { kind: 'sub', level: 2 });
+      });
+    }
     // TOC: parágrafos dentro de sdt de sumário ou com estilo TOC
     const hasPre = firstText > 0;
     if (hasPre && o.hasCover) {
@@ -1020,7 +1075,9 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       const t = pText(p), tt = t.trim();
       if (idx === firstText) region = 'text';
       p._region = region;
-      const h = info.get(p);
+      let h = info.get(p);
+      // em apêndices e anexos, itens numerados (questionário, roteiro) não são títulos de seção
+      if (h && h.kind === 'num' && region === 'post' && !h.styled) h = null;
 
       if (inBox) { cleanRuns(p, o); continue; }
       if (p._layout && !h) {
@@ -1029,6 +1086,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         inc('Figuras com posição livre mantidas no lugar (bloco preservado)');
         continue;
       }
+      if (inTbl && region === 'pre' && idx < firstText) { cleanRuns(p, o); continue; } // capa/sumário montados em tabela: mantém o tamanho
       if (inTbl) {
         cleanRuns(p, o, o.SM);
         setPara(p, { spacing: { before: 0, after: 0, line: 240 }, ind: { left: 0, right: 0, firstLine: 0 } });
@@ -1098,7 +1156,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
           continue;
         }
         if (region === 'pre' && h.kind !== 'num') { cleanRuns(p, o); fixIndents(p); continue; }
-        if (h.kind === 'style' && anyNumbered && !/^INTRODU/i.test(tt)) {
+        if (h.kind === 'sub' || (h.kind === 'style' && anyNumbered && !/^INTRODU/i.test(tt))) {
           // subtítulo sem número num trabalho com seções numeradas (ex.: “RELATO DE CASO”, “DISCUSSÃO” dentro de uma seção):
           // fica como subtítulo em negrito, sem página nova e fora do sumário
           cleanRuns(p, o, o.SZ);
@@ -1113,6 +1171,8 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         let headBad = h.kind === 'num' && !h.styled;
         if (headBad) rep.diag.headNoStyle++;
         stripRunEmphasisForHeading(p);
+        // número digitado e numeração automática ao mesmo tempo apareceriam duplicados (“1 1 INTRODUÇÃO”)
+        if (h.kind === 'num' && kid(pPr(p), 'numPr')) { delProp(pPr(p), 'numPr'); inc('Numeração automática duplicada removida dos títulos'); }
         const lv = Math.min(5, h.level);
         setPara(p, { style: ids.h[lv], pageBreak: lv === 1 && o.pageBreaks && idx !== firstText ? true : (lv === 1 ? undefined : false), ind: null, jc: 'left', spacing: null });
         delProp(pPr(p), 'spacing'); delProp(pPr(p), 'jc');
@@ -1171,6 +1231,15 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
 
       if (region === 'refs') {
         if (!tt && !hasDrawing(p)) { if (o.removeBlank && isEmpty(p)) { p.parentNode.removeChild(p); inc('Linhas em branco extras removidas'); rep.diag.blank++; } continue; }
+        // continuação de uma referência que ficou em outro parágrafo (comum em PDF): junta com a anterior
+        const lastRef = refBlocks.length && refBlocks[refBlocks.length - 1].length ? refBlocks[refBlocks.length - 1][refBlocks[refBlocks.length - 1].length - 1] : null;
+        const unfinished = lastRef && /[:,;–-]$|\b(v|p|n|ed|In|Disponível em)[.:]?$/.test(pText(lastRef).trim());
+        if (lastRef && lastRef.parentNode && ((/^[\p{Ll}\d(]/u.test(tt) && !/^\d+[.)]\s+\p{Lu}/u.test(tt) && !/^\[\d+\]/.test(tt)) || unfinished)) {
+          const sp = mk(doc, 'r'); const st = mk(doc, 't'); st.setAttribute('xml:space', 'preserve'); st.textContent = ' '; sp.appendChild(st); lastRef.appendChild(sp);
+          Array.from(p.childNodes).filter(n => n.nodeType === 1 && n.localName !== 'pPr').forEach(n => lastRef.appendChild(n));
+          p.parentNode.removeChild(p); inc('Linhas de uma mesma referência reunidas');
+          continue;
+        }
         cleanRuns(p, o, o.SZ);
         setPara(p, { style: ids.normal, jc: o.refsAlign === 'both' ? 'both' : 'left', ind: { left: 0, right: 0, firstLine: 0, hanging: 0 }, spacing: { before: 0, after: o.REFAFTER, line: o.REFLINE } });
         delProp(pPr(p), 'numPr');
@@ -1248,6 +1317,19 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       } else {
         setPara(p, { style: ids.normal, jc: 'both', ind: { left: 0, right: 0, firstLine: o.IND }, spacing: { before: 0, after: 0, line: o.LINE } });
         inc('Parágrafos justificados, recuo 1,25 cm, entrelinha 1,5');
+        // tabulação ou espaços no começo usados como recuo: o recuo agora é o da formatação
+        let lead = false;
+        for (const r of runs(p)) {
+          const ch = Array.from(r.childNodes).filter(n => n.nodeType === 1 && n.localName !== 'rPr');
+          let stop = false;
+          for (const n of ch) {
+            if (n.localName === 'tab') { r.removeChild(n); lead = true; continue; }
+            if (n.localName === 't') { const v = n.textContent, w = v.replace(/^[\s\u00a0]+/, ''); if (w !== v) { n.textContent = w; setPreserve(n); lead = true; } if (w.length) { stop = true; break; } continue; }
+            stop = true; break;
+          }
+          if (stop) break;
+        }
+        if (lead) inc('Tabulações e espaços no início do parágrafo trocados pelo recuo de 1,25 cm');
       }
       p._needsCite = true;
     }
@@ -1366,6 +1448,45 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
             (m, a, nm) => { const w = nm.split(/\s+/); if (!/^\p{Lu}/u.test(w[0])) return m; return a + w.map(z => PART.test(z) ? z.toLowerCase() : z[0].toUpperCase() + z.slice(1)).join(' '); }, 'namecase', 'Nome do orientador com inicial minúscula');
         }
       }
+      // texto colado de PDF: cada linha virou um parágrafo → junta as linhas quebradas no meio da frase
+      {
+        const plain = x => x.parentNode && x._region === 'text' && !info.get(x) && !ancestor(x, 'tbl') && !ancestor(x, 'txbxContent') && !kid(kid(x, 'pPr'), 'numPr') && !hasDrawing(x) && !kid(kid(x, 'pPr'), 'sectPr') && pText(x).trim() && !CAPTION.test(pText(x).trim()) && !SOURCE.test(pText(x).trim());
+        const pairs = [];
+        for (let i = 0; i + 1 < live.length; i++) {
+          const a = live[i], b = live[i + 1];
+          if (!plain(a) || !plain(b) || a.nextSibling && a.nextSibling !== b && (a.nextSibling.nodeType === 1 && a.nextSibling !== b)) continue;
+          const ta = pText(a).trim(), tb = pText(b).trim();
+          if (/[.!?:;…”"]$/.test(ta) || ta.length < 25) continue;
+          if (!/^[\p{Ll}(“"]/u.test(tb) && !/[,\p{Ll}]$/u.test(ta)) continue;
+          if (!/^\p{Ll}/u.test(tb) && /\p{Lu}$/u.test(ta)) continue;
+          pairs.push([a, b]);
+        }
+        if (pairs.length >= 2) {
+          pairs.forEach(([a, b]) => add('joinlines', 'Linhas quebradas no meio da frase (texto colado de PDF): juntar em parágrafos', '…' + pText(a).trim().slice(-30) + ' ⏎ ' + pText(b).trim().slice(0, 30) + '…'));
+          if (want.has('joinlines')) {
+            // junta de trás para a frente, para encadear várias linhas no mesmo parágrafo
+            for (const [a, b] of pairs.slice().reverse()) {
+              if (!a.parentNode || !b.parentNode) continue;
+              const sp = mk(doc, 'r'); const st = mk(doc, 't'); st.setAttribute('xml:space', 'preserve'); st.textContent = ' '; sp.appendChild(st); a.appendChild(sp);
+              Array.from(b.childNodes).filter(n => n.nodeType === 1 && n.localName !== 'pPr').forEach(n => a.appendChild(n));
+              b.parentNode.removeChild(b);
+            }
+          }
+        }
+        // quebras de linha manuais (Shift+Enter) no meio do parágrafo do texto
+        for (const x of live) {
+          if (!x.parentNode || x._region !== 'text' || info.get(x) || ancestor(x, 'tbl')) continue;
+          const brs = all(x, 'br').filter(b => !attr(b, 'type') || attr(b, 'type') === 'textWrapping');
+          if (!brs.length) continue;
+          brs.forEach(() => add('softbreak', 'Quebra de linha manual (Shift+Enter) no meio do parágrafo: trocar por espaço', '…' + pText(x).trim().slice(0, 40) + '…'));
+          if (want.has('softbreak')) brs.forEach(b => { const t = mk(doc, 't'); t.setAttribute('xml:space', 'preserve'); t.textContent = ' '; b.parentNode.replaceChild(t, b); });
+        }
+      }
+      // “CAPÍTULO 1 – INTRODUÇÃO” → “1 INTRODUÇÃO” (NBR 6024: indicativo numérico + espaço + título)
+      for (const x of live) {
+        const h = info.get(x); if (!h || !h.chapter) continue;
+        edit(x, /^\s*CAP[ÍI]TULO\s+(\d{1,2}|[IVXL]{1,6})\b\s*[-–—:.]?\s*/i, () => h.number + ' ', 'chaptertitle', '“Capítulo 1 – Título” trocado por “1 TÍTULO”, como a NBR 6024 numera as seções');
+      }
       // título x natureza do trabalho: “Interno” num, “Externo” no outro
       const preP = live.filter(x => x._region === 'pre');
       const nat = preP.find(x => /apresentad[oa]|requisito|obten[çc][ãa]o do t[íi]tulo/i.test(pText(x)));
@@ -1383,15 +1504,46 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       for (const k of want) { const sg = S[k]; if (sg) { inc('Sugestão aceita: ' + sg.label, sg.count); rep.notes.push('Correção de texto aceita por você: ' + sg.label.replace(/\s*\([^)]*\)\s*$/, '') + (sg.count > 1 ? ' (' + sg.count + ' ocorrências).' : '.')); } }
     }
 
+    // imagens maiores que a largura do texto: reduz proporcionalmente para caber entre as margens
+    {
+      const WPN = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', AN = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+      let shrunk = 0;
+      const sects = all(body, 'sectPr');
+      for (const inl of Array.from(body.getElementsByTagNameNS(WPN, 'inline'))) {
+        if (ancestor(inl, 'tbl') || ancestor(inl, 'txbxContent')) continue;
+        const ext = inl.getElementsByTagNameNS(WPN, 'extent')[0]; if (!ext) continue;
+        // largura útil da seção onde a imagem está (paisagem tem mais espaço)
+        let host = inl; while (host.parentNode && host.parentNode !== body) host = host.parentNode;
+        let sp = null; for (let n = host; n; n = n.nextSibling) { if (n.nodeType !== 1) continue; const s1 = n.localName === 'sectPr' ? n : kid(kid(n, 'pPr'), 'sectPr'); if (s1) { sp = s1; break; } }
+        const pg = sp && kid(sp, 'pgSz');
+        const land = pg && +attr(pg, 'w') > +attr(pg, 'h');
+        const tw = (land ? 16838 : 11906) - o.MAR.left - o.MAR.right;
+        const maxEmu = Math.round(tw / 567 * 360000);
+        const cx = +ext.getAttribute('cx'), cy = +ext.getAttribute('cy');
+        if (cx > maxEmu * 1.01) {
+          const ncy = Math.round(cy * maxEmu / cx);
+          ext.setAttribute('cx', String(maxEmu)); ext.setAttribute('cy', String(ncy));
+          const ax = inl.getElementsByTagNameNS(AN, 'ext')[0]; if (ax) { ax.setAttribute('cx', String(maxEmu)); ax.setAttribute('cy', String(ncy)); }
+          shrunk++;
+        }
+      }
+      if (shrunk) inc('Imagens maiores que a página reduzidas para caber entre as margens', shrunk);
+    }
+
     // citações no texto (depois de conhecer os sobrenomes das referências)
     if (o.citations) {
-      for (const p of paras) if (p._needsCite && p.parentNode) { const n = fixCitations(p, rep); if (n) inc('Chamadas de autoria em maiúsculas e minúsculas (NBR 10520:2023)', n); }
+      for (const p of paras) if (p._needsCite && p.parentNode) {
+        const n = fixCitations(p, rep); if (n) inc('Chamadas de autoria em maiúsculas e minúsculas (NBR 10520:2023)', n);
+        // NBR 10520:2023: sem ponto final entre o trecho citado e a chamada: “... texto” (Silva, 2020, p. 3).
+        const d = replaceAcross(p, /\.(["”])(\s*\([^()]{2,200}?\d{4}[a-z]?[^()]*\))\.?/g, (m, q, cit) => q + cit + '.');
+        if (d) { rep.diag.citDot = (rep.diag.citDot || 0) + d; inc('Ponto final depois da chamada da citação, não antes (NBR 10520:2023)', d); }
+      }
     }
 
     // seções e paginação
     const bodySect = kid(body, 'sectPr') || body.appendChild(mk(doc, 'sectPr'));
     const sects = all(body, 'sectPr');
-    sects.forEach(sp => fixSect(sp, o));
+    sects.forEach(sp => fixSect(sp, o, isLogoRef));
     inc('Papel A4 e margens 3 cm (sup./esq.) e 2 cm (inf./dir.)');
     if (o.pageNumbers) {
       // parte do cabeçalho
@@ -1414,7 +1566,8 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       ct.documentElement.appendChild(ov);
       zip.file('[Content_Types].xml', ser(ct));
 
-      const addHdr = sp => { const hr = mk(doc, kind + 'Reference', { type: 'default' }); hr.setAttributeNS(R, 'r:id', rid); sp.insertBefore(hr, sp.firstChild); };
+      const clearRefs = sp => { kids(sp, 'headerReference').concat(kids(sp, 'footerReference')).forEach(n => sp.removeChild(n)); delProp(sp, 'titlePg'); };
+      const addHdr = sp => { clearRefs(sp); const hr = mk(doc, kind + 'Reference', { type: 'default' }); hr.setAttributeNS(R, 'r:id', rid); sp.insertBefore(hr, sp.firstChild); };
       if (hasPre) {
         // quebra de seção antes da primeira seção textual: pré-textuais sem número visível
         const target = paras[firstText];
@@ -1429,6 +1582,11 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
             if (qs) { prevSect = qs; prev = q; break; }
             if (pText(q).trim() || hasDrawing(q)) break;
             empties.push(q); q = q.previousSibling; while (q && q.nodeType !== 1) q = q.previousSibling;
+          }
+          if (!prevSect && empties.length) {
+            // linhas vazias e quebras de página soltas antes da introdução: a quebra de seção já faz a página nova
+            empties.forEach(e => e.parentNode && e.parentNode.removeChild(e));
+            prev = q;
           }
           // duas quebras de seção seguidas (só com vazios no meio) viram uma só
           while (prevSect) {
@@ -1451,20 +1609,20 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         if (prevSect) {
           // já existe quebra de seção logo antes da introdução: reaproveita (duas seguidas criariam uma página em branco)
           holder = prev; sp = prevSect;
-          kids(sp, 'headerReference').forEach(x => sp.removeChild(x)); kids(sp, 'footerReference').forEach(x => sp.removeChild(x));
-          delProp(sp, 'titlePg'); delProp(sp, 'pgNumType');
+          keepLogoRefs(sp); if (!kids(sp, 'headerReference').length && !kids(sp, 'footerReference').length) delProp(sp, 'titlePg');
+          delProp(sp, 'pgNumType');
           delProp(sp, 'type'); insertOrdered(sp, mk(doc, 'type', { val: 'nextPage' }), SECT_ORDER);
           setProp(sp, 'pgSz', { w: 11906, h: 16838 }, SECT_ORDER);
           if (o.hasCover) insertOrdered(sp, mk(doc, 'pgNumType', { start: 0 }), SECT_ORDER);
         } else {
-          if (prev && prev.localName === 'p') {
+          if (prev && prev.localName === 'p' && !kid(kid(prev, 'pPr'), 'framePr')) {
             holder = prev;
             all(holder, 'br').filter(b => attr(b, 'type') === 'page').forEach(b => b.parentNode.removeChild(b));
-            delProp(pPr(holder), 'pageBreakBefore');
+            if (!pText(holder).trim()) delProp(pPr(holder), 'pageBreakBefore');
           }
           else { holder = mk(doc, 'p'); target.parentNode.insertBefore(holder, target); }
           sp = bodySect.cloneNode(true);
-          kids(sp, 'headerReference').forEach(x => sp.removeChild(x));
+          keepLogoRefs(sp); if (!kids(sp, 'headerReference').length && !kids(sp, 'footerReference').length) delProp(sp, 'titlePg');
           delProp(sp, 'type'); insertOrdered(sp, mk(doc, 'type', { val: 'nextPage' }), SECT_ORDER);
           // sempre retrato nas pré-textuais
           setProp(sp, 'pgSz', { w: 11906, h: 16838 }, SECT_ORDER);
@@ -1478,6 +1636,10 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         // primeira seção textual em diante: número no canto superior direito
         const after = all(body, 'sectPr'); const iSp = after.indexOf(sp);
         addHdr(after[iSp + 1]);
+        // logotipo só nas pré-textuais; seções seguintes herdam o número de página
+        after.slice(iSp + 2).forEach(clearRefs);
+        // seções da capa antes da última pré-textual: cabeçalho de logotipo, sem número
+        after.slice(0, iSp + 1).forEach(x => kids(x, 'headerReference').concat(kids(x, 'footerReference')).forEach(n => { if (!isLogoRef(n)) x.removeChild(n); }));
         inc('Numeração no canto superior direito a partir da primeira seção textual (capa não contada)');
         // ficha catalográfica no verso da folha de rosto: não é contada (NBR 14724:2024, 5.3)
         const cipIdx = paras.findIndex((x, i) => i < firstText && x.parentNode && /dados internacionais de cataloga|ficha catalogr[áa]fica|\bCD[DU]\s*[:\-]?\s*\d/i.test(pText(x)));
@@ -1506,6 +1668,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
           }
         }
       } else {
+        all(body, 'sectPr').forEach(clearRefs);
         addHdr(sects[0] === bodySect ? bodySect : sects[0]);
         inc('Numeração de páginas no canto superior direito');
       }
