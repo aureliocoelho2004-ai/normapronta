@@ -231,6 +231,8 @@
     return rs.every(r => { const b = kid(kid(r, 'rPr'), 'b'); return b && attr(b, 'val') !== '0' && attr(b, 'val') !== 'false'; });
   }
   function isUpper(s) { return s === s.toUpperCase() && /\p{L}/u.test(s); }
+  // largura aproximada de um texto em fonte 12 (cm): maiúsculas ~0,27 cm, demais ~0,2 cm
+  function estWidthCm(t, caps) { let w = 0; for (const ch of t) w += /\s/.test(ch) ? 0.11 : (caps || /[A-ZÀ-Ý0-9]/.test(ch)) ? 0.27 : 0.2; return w; }
 
   function classifyHeading(p, text, rep) {
     const t = text.trim();
@@ -513,7 +515,7 @@
     const DP = env.DOMParser, XS = env.XMLSerializer;
     const parse = s => new DP().parseFromString(s, 'application/xml');
     const ser = d => new XS().serializeToString(d);
-    const rep = { changes: {}, warnings: [], notes: [], surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
+    const rep = { changes: {}, warnings: [], notes: [], detect: { multiTitle: 0, footLong: 0, cip: false }, surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
       diag: { pageSize: false, margins: false, marginsTxt: '', paraTotal: 0, paraWrong: 0, paraFont: 0, paraSpacing: 0, paraAlign: 0, paraIndent: 0,
         headings: 0, headNoStyle: 0, citUpper: 0, citItalic: 0, quotes: 0, figs: 0, refs: 0, refsOrder: false, refNoEmph: 0, pageNum: 'ok', blank: 0, capitulo: 0, defaultFont: '' } };
     const inc = (k, n = 1) => { rep.changes[k] = (rep.changes[k] || 0) + n; };
@@ -701,6 +703,18 @@
         if (trimTrailingDot(p)) { inc('Ponto final removido de títulos'); headBad = true; }
         if (headBad) rep.diag.headings++;
         inc('Títulos de seção ' + lv + 'ª ordem padronizados (NBR 6024)');
+        {
+          const ht = pText(p).trim(), mnum = ht.match(/^(\d{1,2}(?:\.\d{1,2}){0,4})\s+/);
+          const caps = !!(o.HEAD[lv] && o.HEAD[lv].caps);
+          if (mnum && estWidthCm(ht, caps) > (11906 - o.MAR.left - o.MAR.right) / CM - 0.3) {
+            rep.detect.multiTitle++;
+            if (o.fixMultiTitle) {
+              const hang = Math.round((estWidthCm(mnum[1], true) + 0.15) * CM);
+              setPara(p, { ind: { left: hang, hanging: hang } });
+              inc('Títulos de seção com mais de uma linha alinhados sob a primeira letra (NBR 14724:2024)');
+            }
+          }
+        }
         if (/^cap[íi]tulo\b/i.test(tt)) rep.warnings.push('Título “' + tt.slice(0, 50) + '”: a NBR 14724:2024 usa “seções”, não “capítulos”. Revise o texto.');
         continue;
       }
@@ -896,6 +910,32 @@
         const after = all(body, 'sectPr'); const iSp = after.indexOf(sp);
         addHdr(after[iSp + 1]);
         inc('Numeração no canto superior direito a partir da primeira seção textual (capa não contada)');
+        // ficha catalográfica no verso da folha de rosto: não é contada (NBR 14724:2024, 5.3)
+        const cipIdx = paras.findIndex((x, i) => i < firstText && x.parentNode && /dados internacionais de cataloga|ficha catalogr[áa]fica|\bCD[DU]\s*[:\-]?\s*\d/i.test(pText(x)));
+        if (cipIdx >= 0) {
+          rep.detect.cip = true;
+          if (o.fixCIP) {
+            // fim da página da ficha: parágrafo antes do próximo título pré-textual, quebra de página ou seção
+            let endP = null;
+            for (let j = cipIdx; j < firstText; j++) {
+              const x = paras[j]; if (!x.parentNode || ancestor(x, 'tbl') || ancestor(x, 'txbxContent')) continue;
+              if (j > cipIdx && ((info.get(x) && info.get(x).kind === 'pre') || kid(kid(x, 'pPr'), 'pageBreakBefore'))) break;
+              endP = x;
+              if (kid(kid(x, 'pPr'), 'sectPr') || all(x, 'br').some(b => attr(b, 'type') === 'page')) break;
+            }
+            if (endP) {
+              let spF = kid(kid(endP, 'pPr'), 'sectPr');
+              if (!spF) {
+                spF = bodySect.cloneNode(true); kids(spF, 'headerReference').forEach(x => spF.removeChild(x)); delProp(spF, 'pgNumType');
+                delProp(spF, 'type'); insertOrdered(spF, mk(doc, 'type', { val: 'nextPage' }), SECT_ORDER);
+                all(endP, 'br').filter(b => attr(b, 'type') === 'page').forEach(b => b.parentNode.removeChild(b));
+                insertOrdered(pPr(endP), spF, PPR_ORDER);
+              }
+              const list = all(body, 'sectPr'), nx = list[list.indexOf(spF) + 1];
+              if (nx) { delProp(nx, 'pgNumType'); insertOrdered(nx, mk(doc, 'pgNumType', { start: 2 }), SECT_ORDER); inc('Verso da folha de rosto (ficha catalográfica) fora da contagem de páginas (NBR 14724:2024)'); }
+            }
+          }
+        }
       } else {
         addHdr(sects[0] === bodySect ? bodySect : sects[0]);
         inc('Numeração de páginas no canto superior direito');
@@ -905,9 +945,17 @@
     // notas de rodapé
     if (zip.file('word/footnotes.xml')) {
       const fdoc = parse(await zip.file('word/footnotes.xml').async('string'));
+      let fnIdx = 0;
       for (const p of all(fdoc.documentElement, 'p')) {
         cleanRuns(p, o, o.SM);
         setPara(p, { jc: 'both', ind: { left: 0, firstLine: 0 }, spacing: { before: 0, after: 0, line: 240 } });
+        if (all(p, 'footnoteRef').length) {
+          fnIdx++;
+          if (pText(p).trim().length > 95) {
+            rep.detect.footLong++;
+            if (o.fixFootHang) { const h = fnIdx < 10 ? 180 : 260; setPara(p, { ind: { left: h, hanging: h } }); inc('Notas de rodapé com as linhas seguintes alinhadas sob o texto da nota (NBR 14724:2024)'); }
+          }
+        }
       }
       zip.file('word/footnotes.xml', ser(fdoc));
       inc('Notas de rodapé em tamanho menor, espaço simples');

@@ -186,6 +186,12 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       <p class="note" id="prevNote">A prévia é um PDF só de imagens, com “PRÉVIA — SEM VALOR ACADÊMICO” gravado em cada página: dá para conferir, mas não para editar nem entregar. <button type="button" class="linkbtn" id="prevPdfBtn">Prefere a prévia idêntica ao Word? Envie o PDF salvo pelo Word.</button></p>
       <input type="file" id="prevPdfFile" accept=".pdf,application/pdf" hidden>
       <p class="note" id="dlnote">Abra no Word e aceite “atualizar campos” para o sumário recalcular as páginas. Para entregar em PDF, use Arquivo › Salvar como › PDF.</p>
+      <div class="sum" id="extraBox" hidden>
+        <h3>Ajustes extras encontrados neste arquivo</h3>
+        <p class="note" style="margin:4px 0 10px">A norma pede estes ajustes, mas o app só aplica se você mandar, porque o alinhamento é aproximado. Marque, clique em “Sim, ajustar” e confira na prévia.</p>
+        <div id="extraList"></div>
+        <div class="actions" style="margin-top:10px"><button type="button" id="extraGo">Sim, ajustar</button><span class="note" id="extraMsg" style="align-self:center"></span></div>
+      </div>
       <div class="sum">
         <h3>Mensagem para o cliente</h3>
         <p class="note" style="margin:4px 0 10px">Mostra o tamanho do problema, não o que corrigir. Os números saem do arquivo original, antes da formatação.</p>
@@ -251,7 +257,7 @@ const sheet = $('sheet'), inp = $('file');
 function pick(f) {
   if (!f) return;
   if (!/\.(docx|pdf)$/i.test(f.name)) { $('status').textContent = 'Envie um arquivo .docx ou .pdf. Arquivos .doc antigos: abra no Word e salve como .docx.'; return; }
-  file = f; $('fname').textContent = f.name + ' · ' + (f.size / 1024 / 1024).toFixed(1) + ' MB';
+  extra = {}; file = f; $('fname').textContent = f.name + ' · ' + (f.size / 1024 / 1024).toFixed(1) + ' MB';
   $('filecard').classList.add('on'); $('dropTitle').textContent = 'Arquivo pronto'; $('dropSub').textContent = 'toque para trocar';
   $('go').disabled = false; $('status').textContent = /\.pdf$/i.test(f.name) ? 'PDF: o texto será extraído e montado num novo .docx (sem imagens e tabelas).' : '';
   if (/\.docx$/i.test(f.name)) detectFont(f);
@@ -390,7 +396,7 @@ $('opts').addEventListener('submit', async e => {
       refsFix: $('o_refs').checked, refsSort: $('o_refs').checked, citations: $('o_cit').checked,
       removeBlank: $('o_blank').checked, fixSource: $('o_src').checked, hasCover: $('o_cover').checked
     };
-    Object.assign(opts, rulesToOpts(readRules()));
+    Object.assign(opts, rulesToOpts(readRules()), extra);
     const rep = await NormaPronta.formatDocx(zip, opts, { DOMParser, XMLSerializer });
     if (isPdf) rep.warnings.unshift('Convertido de PDF: confira capa, quebras de parágrafo e reinsira imagens e tabelas a partir do original.');
     outBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 }, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
@@ -404,6 +410,27 @@ $('opts').addEventListener('submit', async e => {
 });
 
 let lastRep = null;
+// ajustes extras: só com o “sim” do operador
+let extra = {};
+const EXTRAS = [
+  { key: 'fixMultiTitle', has: d => d.multiTitle, txt: d => plural(d.multiTitle, 'título de seção ocupa', 'títulos de seção ocupam') + ' mais de uma linha: alinhar a 2ª linha embaixo da primeira letra do título' },
+  { key: 'fixFootHang', has: d => d.footLong, txt: d => plural(d.footLong, 'nota de rodapé tem', 'notas de rodapé têm') + ' mais de uma linha: alinhar as linhas seguintes embaixo do texto da nota' },
+  { key: 'fixCIP', has: d => d.cip, txt: () => 'Há ficha catalográfica (verso da folha de rosto): tirar essa página da contagem' }
+];
+function renderExtra(rep) {
+  const d = rep.detect || {}, found = EXTRAS.filter(x => x.has(d));
+  $('extraBox').hidden = !found.length; if (!found.length) return;
+  $('extraList').innerHTML = found.map(x => '<label class="chk" style="padding:4px 0"><input type="checkbox" data-k="' + x.key + '"' + (extra[x.key] ? ' checked disabled' : ' checked') + '><span>' + esc(x.txt(d)) + (extra[x.key] ? ' <b>(ajustado)</b>' : '') + '</span></label>').join('');
+  const pend = found.filter(x => !extra[x.key]).length;
+  $('extraGo').hidden = !pend; $('extraMsg').textContent = pend ? '' : 'Ajustes aplicados. Confira na prévia.';
+}
+$('extraGo').addEventListener('click', () => {
+  let any = false;
+  document.querySelectorAll('#extraList input[data-k]:not(:disabled)').forEach(c => { if (c.checked) { extra[c.dataset.k] = true; any = true; } });
+  if (!any) { $('extraMsg').textContent = 'Nada marcado.'; return; }
+  $('extraMsg').textContent = 'Aplicando…';
+  $('opts').requestSubmit();
+});
 function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
 function renderSummary() {
   if (!lastRep) return;
@@ -457,7 +484,7 @@ $('sumCopy').addEventListener('click', async () => {
 });
 
 function show(rep) {
-  lastRep = rep;
+  lastRep = rep; renderExtra(rep);
   const s = rep.stats;
   $('big').innerHTML = [['Páginas (estim.)', s.paginasEstimadas], ['Títulos', s.titulos], ['Referências', s.referencias], ['Ajustes', Object.values(rep.changes).reduce((a, b) => a + b, 0)]]
     .map(([l, v]) => '<div><strong>' + v + '</strong>' + l + '</div>').join('');
