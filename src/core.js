@@ -240,6 +240,99 @@
     return /a$/.test(w) || /(iane|ane|ine|ice|elle|ele|eire|lene|zete|sete|ete)$/.test(w) && !/^(rene|jose|alexandre|felipe|filipe|andre|henrique|rique|jorge|ete)$/.test(w);
   }
   function isUpper(s) { return s === s.toUpperCase() && /\p{L}/u.test(s); }
+
+  // ---------- fotos soltas → tabela organizada ----------
+  const WPNS_ = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+  const ANS_ = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  function planFigureTable(blk) {
+    const imgs = [], caps = [], srcs = [];
+    for (const p of blk) {
+      // imagens (fotos), na ordem do documento; caixas de texto viram fontes
+      const drs = Array.from(p.getElementsByTagNameNS(W, 'drawing')).filter(d => !ancestorEl(d, 'Fallback'));
+      for (const d of drs) {
+        const isPic = d.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/picture', 'pic').length > 0;
+        const tb = Array.from(d.getElementsByTagNameNS(W, 'txbxContent'));
+        if (isPic) {
+          const host = d.firstElementChild || Array.from(d.childNodes).find(n => n.nodeType === 1);
+          const ph = host && host.getElementsByTagNameNS(WPNS_, 'positionH')[0];
+          let hx = 0; if (ph) { const al = ph.getElementsByTagNameNS(WPNS_, 'align')[0], of = ph.getElementsByTagNameNS(WPNS_, 'posOffset')[0]; hx = al ? (/right/.test(al.textContent) ? 9e9 : /center/.test(al.textContent) ? 4e9 : 0) : (of ? +of.textContent : 0); }
+          imgs.push({ d, hx, p });
+        } else if (tb.length) {
+          const t = tb.map(x => all(x, 't').map(n => n.textContent).join('')).join(' ').trim();
+          if (t) t.split(/\s{3,}/).map(z => z.trim()).filter(Boolean).forEach(z => srcs.push(z));
+        }
+      }
+      // texto do próprio parágrafo, fora das caixas
+      const own = all(p, 't').filter(t => !ancestor(t, 'txbxContent')).map(t => t.textContent).join('').trim();
+      if (!own) continue;
+      const parts = own.split(/\s{3,}/).map(z => z.trim()).filter(Boolean);
+      for (const z of parts) {
+        if (/^(Figura|Figuras|Foto|Fotografia|Imagem|Quadro|Gr[áa]fico)s?\s+\d/i.test(z)) caps.push(z);
+        else if (/^(acervo|fonte|elaborad|arquivo|autor)/i.test(z)) srcs.push(z);
+        else return null; // texto corrido no meio: não mexe
+      }
+    }
+    if (!imgs.length || !caps.length) return null;
+    // ordena pares lado a lado (mesmo parágrafo ou vizinhos) da esquerda para a direita
+    for (let i = 0; i + 1 < imgs.length; i += 2) if (imgs[i].p === imgs[i + 1].p && imgs[i].hx > imgs[i + 1].hx) { const t = imgs[i]; imgs[i] = imgs[i + 1]; imgs[i + 1] = t; }
+    // cada legenda leva 1 foto, ou 2 quando for “Figuras 18 e 19”
+    const groups = []; let k = 0;
+    for (const c of caps) { const n = /^figuras\s+\d+\s*(e|a|,)\s*\d+/i.test(c) ? 2 : 1; if (k + n > imgs.length) return null; groups.push({ cap: c, imgs: imgs.slice(k, k + n).map(x => x.d) }); k += n; }
+    if (k !== imgs.length) return null;
+    const totalSlots = groups.reduce((a, g) => a + g.imgs.length, 0);
+    const uniq = [...new Set(srcs.map(z => z.replace(/\.$/, '')))];
+    let si = 0; groups.forEach(g => { g.srcs = g.imgs.map(() => srcs.length === totalSlots ? srcs[si++] : (uniq.length === 1 ? uniq[0] : (srcs[si++] || ''))); });
+    return { groups };
+  }
+  function ancestorEl(n, local) { for (let x = n.parentNode; x; x = x.parentNode) if (x.localName === local) return x; return null; }
+  function toInline(doc, d, maxEmu) {
+    const host = Array.from(d.childNodes).find(n => n.nodeType === 1); if (!host) return;
+    const ext = host.getElementsByTagNameNS(WPNS_, 'extent')[0];
+    let cx = ext ? +ext.getAttribute('cx') : 0, cy = ext ? +ext.getAttribute('cy') : 0;
+    if (cx > maxEmu) { cy = Math.round(cy * maxEmu / cx); cx = maxEmu; }
+    const inl = doc.createElementNS(WPNS_, 'wp:inline');
+    ['distT', 'distB', 'distL', 'distR'].forEach(a => inl.setAttribute(a, '0'));
+    const e = doc.createElementNS(WPNS_, 'wp:extent'); e.setAttribute('cx', String(cx)); e.setAttribute('cy', String(cy)); inl.appendChild(e);
+    const keep = ['docPr', 'cNvGraphicFramePr'];
+    keep.forEach(n => { const el = host.getElementsByTagNameNS(WPNS_, n)[0]; if (el) inl.appendChild(el); });
+    const g = host.getElementsByTagNameNS(ANS_, 'graphic')[0]; if (g) inl.appendChild(g);
+    // tamanho também na própria imagem
+    if (g) { const xf = g.getElementsByTagNameNS(ANS_, 'ext')[0]; if (xf) { xf.setAttribute('cx', String(cx)); xf.setAttribute('cy', String(cy)); } }
+    d.replaceChild(inl, host);
+  }
+  function buildFigureTable(doc, plan, o) {
+    const TW = 11906 - o.MAR.left - o.MAR.right, col = Math.floor(TW / 2), maxEmu = Math.round((col - 280) / 567 * 360000);
+    const el = (n, attrs) => mk(doc, n, attrs);
+    const tbl = el('tbl'); const tp = el('tblPr');
+    tp.appendChild(el('tblW', { w: TW, type: 'dxa' })); tp.appendChild(el('jc', { val: 'center' }));
+    const bd = el('tblBorders'); ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].forEach(b => bd.appendChild(el(b, { val: 'nil' }))); tp.appendChild(bd);
+    tp.appendChild(el('tblLayout', { type: 'fixed' }));
+    tbl.appendChild(tp); const gr = el('tblGrid'); gr.appendChild(el('gridCol', { w: col })); gr.appendChild(el('gridCol', { w: TW - col })); tbl.appendChild(gr);
+    const cellP = (content, kind) => {
+      const p = el('p'), pp = el('pPr'); pp.appendChild(el('keepNext')); pp.appendChild(el('spacing', { before: kind === 'cap' ? 120 : 0, after: kind === 'src' ? 200 : 0, line: 240, lineRule: 'auto' })); pp.appendChild(el('jc', { val: 'center' })); p.appendChild(pp);
+      if (typeof content === 'string') { const r = el('r'); const rp = el('rPr'); if (kind === 'cap') rp.appendChild(el('b')); rp.appendChild(el('sz', { val: o.SM })); rp.appendChild(el('szCs', { val: o.SM })); r.appendChild(rp); const t = el('t'); t.setAttribute('xml:space', 'preserve'); t.textContent = content; r.appendChild(t); p.appendChild(r); }
+      else if (content) { const r = el('r'); r.appendChild(content); p.appendChild(r); }
+      return p;
+    };
+    const cell = (paras, span) => { const tc = el('tc'), pr = el('tcPr'); pr.appendChild(el('tcW', { w: span ? TW : col, type: 'dxa' })); if (span) pr.appendChild(el('gridSpan', { val: 2 })); pr.appendChild(el('vAlign', { val: 'bottom' })); tc.appendChild(pr); (paras.length ? paras : [cellP('', 'img')]).forEach(p => tc.appendChild(p)); return tc; };
+    const row = cells => { const tr = el('tr'), trp = el('trPr'); trp.appendChild(el('cantSplit')); tr.appendChild(trp); cells.forEach(c => tr.appendChild(c)); return tr; };
+    const gs = plan.groups.slice();
+    while (gs.length) {
+      let left, right, merged = false;
+      if (gs[0].imgs.length === 2) { left = gs.shift(); merged = true; }
+      else { left = gs.shift(); if (gs.length && gs[0].imgs.length === 1) right = gs.shift(); }
+      const items = merged ? [{ d: left.imgs[0], s: left.srcs[0] }, { d: left.imgs[1], s: left.srcs[1] }] : [{ d: left.imgs[0], s: left.srcs[0], cap: left.cap }].concat(right ? [{ d: right.imgs[0], s: right.srcs[0], cap: right.cap }] : []);
+      items.forEach(it => toInline(doc, it.d, maxEmu));
+      if (merged) tbl.appendChild(row([cell([cellP(left.cap, 'cap')], true)]));
+      else tbl.appendChild(row(items.length === 2 ? items.map(it => cell([cellP(it.cap, 'cap')])) : [cell([cellP(items[0].cap, 'cap')], true)]));
+      if (items.length === 2) tbl.appendChild(row(items.map(it => cell([cellP(it.d, 'img')]))));
+      else tbl.appendChild(row([cell([cellP(items[0].d, 'img')], true)]));
+      if (items.length === 2) tbl.appendChild(row(items.map(it => cell([cellP(it.s || '', 'src')]))));
+      else tbl.appendChild(row([cell([cellP(items[0].s || '', 'src')], true)]));
+    }
+    return tbl;
+  }
+
   // largura aproximada de um texto em fonte 12 (cm): maiúsculas ~0,27 cm, demais ~0,2 cm
   function estWidthCm(t, caps) { let w = 0; for (const ch of t) w += /\s/.test(ch) ? 0.11 : (caps || /[A-ZÀ-Ý0-9]/.test(ch)) ? 0.27 : 0.2; return w; }
 
@@ -524,7 +617,7 @@
     const DP = env.DOMParser, XS = env.XMLSerializer;
     const parse = s => new DP().parseFromString(s, 'application/xml');
     const ser = d => new XS().serializeToString(d);
-    const rep = { changes: {}, warnings: [], notes: [], suggest: [], detect: { multiTitle: 0, footLong: 0, cip: false }, surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
+    const rep = { changes: {}, warnings: [], notes: [], suggest: [], detect: { multiTitle: 0, footLong: 0, cip: false, floatFigs: 0 }, surnames: new Set(), refNoAuthor: [], refNoEmph: [], words: 0, stats: {},
       diag: { pageSize: false, margins: false, marginsTxt: '', paraTotal: 0, paraWrong: 0, paraFont: 0, paraSpacing: 0, paraAlign: 0, paraIndent: 0,
         headings: 0, headNoStyle: 0, citUpper: 0, citItalic: 0, quotes: 0, figs: 0, refs: 0, refsOrder: false, refNoEmph: 0, pageNum: 'ok', blank: 0, capitulo: 0, defaultFont: '' } };
     const inc = (k, n = 1) => { rep.changes[k] = (rep.changes[k] || 0) + n; };
@@ -577,6 +670,41 @@
         if (manualToc.size < 2) manualToc.clear();
       }
     }
+    // figuras flutuantes (imagens/caixas de texto posicionadas): o bloco é mantido como o aluno montou
+    const floatBlocks = [];
+    {
+      const WPNS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+      const isFloat = p => p.getElementsByTagNameNS(WPNS, 'anchor').length > 0 || all(p, 'pict').some(pi => /position:\s*absolute/i.test(Array.from(pi.getElementsByTagName('*')).map(e => e.getAttribute('style') || '').join(';')));
+      const flat = paras.filter(p => !ancestor(p, 'txbxContent'));
+      const top = flat.filter(p => !ancestor(p, 'tbl'));
+      const near = p => { const t = pText(p).trim(); return !t || CAPTION.test(t) || SOURCE.test(t) || /^acervo|^fonte|^figuras?\s+\d/i.test(t) || hasDrawing(p); };
+      let i = 0;
+      while (i < top.length) {
+        if (!isFloat(top[i])) { i++; continue; }
+        let a = i, b = i;
+        // estende o bloco enquanto houver figuras, legendas, fontes ou linhas vazias (até 4 sem figura)
+        for (let j = i + 1, gap = 0; j < top.length && gap <= 4; j++) { if (isFloat(top[j])) { b = j; gap = 0; } else if (near(top[j])) gap++; else break; }
+        while (b + 1 < top.length && near(top[b + 1]) && pText(top[b + 1]).trim() && b - i < 60) b++;
+        for (let k = 0; k < 2 && a - 1 >= 0 && near(top[a - 1]); k++) a--;
+        for (let k = a; k <= b; k++) top[k]._layout = true;
+        floatBlocks.push(top.slice(a, b + 1));
+        i = b + 1;
+      }
+      // opcional (com o “sim” do operador): reorganiza cada bloco numa tabela sem bordas — legenda, foto e fonte
+      for (const blk of floatBlocks) {
+        const plan = planFigureTable(blk);
+        if (!plan) continue;
+        rep.detect.floatFigs++;
+        if (!o.fixFloatFigs) continue;
+        const tbl = buildFigureTable(doc, plan, o);
+        blk[0].parentNode.insertBefore(tbl, blk[0]);
+        const after = mk(doc, 'p'); blk[0].parentNode.insertBefore(after, blk[0]);
+        blk.forEach(x => { x._layout = false; if (x.parentNode) x.parentNode.removeChild(x); });
+        inc('Fotos reorganizadas em tabela: legenda em cima, foto e fonte embaixo, lado a lado (NBR 14724:2024)');
+      }
+      if (o.fixFloatFigs) paras.splice(0, paras.length, ...bodyParas(body));
+    }
+
     // margens originais por seção: compensa recuos usados para simular margens (ex.: capa com margem 0)
     const sectDelta = new Map();
     {
@@ -627,8 +755,9 @@
 
     // capa e folha de rosto: espaço simples para caberem cada uma na sua página
     const coverEnd = (() => { const fp = paras.findIndex(p => (info.get(p) && info.get(p).kind === 'pre') || manualToc.has(p) || (isToc(p) && /^SUM[ÁA]RIO$/i.test(pText(p).trim()))); return fp >= 0 ? fp : Math.max(0, firstText); })();
+    const anyNumbered = [...info.values()].some(h => h.kind === 'num' && h.level === 1);
     let region = hasPre ? 'pre' : 'text';
-    let preTitle = '', refParas = [];
+    let preTitle = '', refParas = [], refBlocks = [];
     let sawTocField = paras.some(p => all(p, 'instrText').some(i => /\bTOC\b/.test(i.textContent)));
 
     for (let idx = 0; idx < paras.length; idx++) {
@@ -641,6 +770,12 @@
       const h = info.get(p);
 
       if (inBox) { cleanRuns(p, o); continue; }
+      if (p._layout && !h) {
+        // só a fonte muda; tamanho, espaços, recuos e posição ficam como estavam
+        for (const r of runs(p)) { const rp = kid(r, 'rPr'); const rf = rp && kid(rp, 'rFonts'); if (rf && !KEEP_FONTS.test(attr(rf, 'ascii') || '') && !kid(r, 'sym')) delProp(rp, 'rFonts'); }
+        inc('Figuras com posição livre mantidas no lugar (bloco preservado)');
+        continue;
+      }
       if (inTbl) {
         cleanRuns(p, o, o.SM);
         setPara(p, { spacing: { before: 0, after: 0, line: 240 }, ind: { left: 0, right: 0, firstLine: 0 } });
@@ -687,13 +822,15 @@
         if (h.kind === 'pre') {
           preTitle = tt.toUpperCase();
           stripRunEmphasisForHeading(p);
-          setPara(p, { style: ids.pre, pageBreak: o.pageBreaks, ind: null, jc: 'center', outline: null });
+          // “RESUMO” dentro do texto (ex.: relato de caso no formato de resumo) não abre página nova
+          setPara(p, { style: ids.pre, pageBreak: region === 'pre' ? o.pageBreaks : false, ind: null, jc: 'center', outline: null });
           trimTrailingDot(p);
           inc('Títulos sem indicativo numérico centralizados (NBR 6024)');
           continue;
         }
         if (h.kind === 'post') {
           region = h.refs ? 'refs' : 'post';
+          if (h.refs) refBlocks.push([]);
           if (o.refsTitleFix !== false && h.refs && REF_WRONG.test(tt.replace(/[.:]\s*$/, '')) || (o.refsTitleFix !== false && h.refs && /^\d/.test(tt) && !/BIBLIOGRAFIA/i.test(tt))) {
             const old = tt.replace(/[.:]\s*$/, '');
             replaceAllText(p, 'REFERÊNCIAS'); rep.diag.refTitle = old;
@@ -708,7 +845,17 @@
           continue;
         }
         if (region === 'pre' && h.kind !== 'num') { cleanRuns(p, o); fixIndents(p); continue; }
-        region = region === 'refs' || region === 'post' ? region : 'text';
+        if (h.kind === 'style' && anyNumbered && !/^INTRODU/i.test(tt)) {
+          // subtítulo sem número num trabalho com seções numeradas (ex.: “RELATO DE CASO”, “DISCUSSÃO” dentro de uma seção):
+          // fica como subtítulo em negrito, sem página nova e fora do sumário
+          cleanRuns(p, o, o.SZ);
+          setPara(p, { style: ids.normal, pageBreak: false, outline: null, keepNext: true, ind: { left: 0, firstLine: 0 }, spacing: { before: o.LINE, after: 0, line: o.LINE } });
+          delProp(pPr(p), 'numPr');
+          inc('Subtítulos sem número mantidos dentro da seção, sem página nova');
+          continue;
+        }
+        // seção numerada depois de uma lista de referências (ex.: referências do relato de caso) volta a ser texto
+        region = region === 'post' ? region : 'text';
         if (region !== 'text') { /* títulos dentro de apêndices */ }
         let headBad = h.kind === 'num' && !h.styled;
         if (headBad) rep.diag.headNoStyle++;
@@ -775,7 +922,7 @@
         setPara(p, { style: ids.normal, jc: o.refsAlign === 'both' ? 'both' : 'left', ind: { left: 0, right: 0, firstLine: 0, hanging: 0 }, spacing: { before: 0, after: o.REFAFTER, line: o.REFLINE } });
         delProp(pPr(p), 'numPr');
         if (o.refsFix && fixReference(p, rep)) { inc('Referências padronizadas (NBR 6023:2025)'); rep.diag.refs++; }
-        refParas.push(p);
+        refParas.push(p); if (!refBlocks.length) refBlocks.push([]); refBlocks[refBlocks.length - 1].push(p);
         inc('Referências alinhadas à esquerda, espaço simples, separadas por linha em branco');
         continue;
       }
@@ -853,20 +1000,22 @@
     }
 
     // ordem alfabética das referências (sistema autor-data)
-    if (o.refsSort && refParas.length > 1) {
-      const numbered = refParas.filter(p => /^\s*(\[\d+\]|\d+[.)\s])/.test(pText(p))).length > refParas.length / 2;
-      if (!numbered) {
-        const key = p => deaccent(pText(p)).toUpperCase().replace(/[^A-Z0-9 ,.]/g, '');
-        const sorted = refParas.slice().sort((a, b) => key(a).localeCompare(key(b), 'pt'));
-        if (sorted.some((p, i) => p !== refParas[i])) {
-          const anchor = refParas[0].previousSibling, parent = refParas[0].parentNode;
-          const marker = doc.createComment('refs');
-          parent.insertBefore(marker, refParas[0]);
-          refParas.forEach(p => p.parentNode.removeChild(p));
-          sorted.forEach(p => parent.insertBefore(p, marker));
-          parent.removeChild(marker);
-          inc('Referências em ordem alfabética (sistema autor-data)'); rep.diag.refsOrder = true;
-        }
+    // cada lista de referências é ordenada separadamente, sem misturar listas diferentes
+    for (const block of refBlocks) {
+      if (!o.refsSort || block.length < 2) continue;
+      const parent = block[0].parentNode;
+      if (!block.every(p => p.parentNode === parent)) continue;
+      const numbered = block.filter(p => /^\s*(\[\d+\]|\d+[.)\s])/.test(pText(p))).length > block.length / 2;
+      if (numbered) continue;
+      const key = p => deaccent(pText(p)).toUpperCase().replace(/[^A-Z0-9 ,.]/g, '');
+      const sorted = block.slice().sort((a, b) => key(a).localeCompare(key(b), 'pt'));
+      if (sorted.some((p, i) => p !== block[i])) {
+        const marker = doc.createComment('refs');
+        parent.insertBefore(marker, block[0]);
+        block.forEach(p => p.parentNode.removeChild(p));
+        sorted.forEach(p => parent.insertBefore(p, marker));
+        parent.removeChild(marker);
+        inc('Referências em ordem alfabética (sistema autor-data)'); rep.diag.refsOrder = true;
       }
     }
     // capa e folha de rosto: local e ano no pé da página (quadro ancorado na margem inferior)
@@ -1017,20 +1166,31 @@
         // quebra de seção antes da primeira seção textual: pré-textuais sem número visível
         const target = paras[firstText];
         let prev = target.previousSibling; while (prev && prev.nodeType !== 1) prev = prev.previousSibling;
-        let holder;
-        if (prev && prev.localName === 'p' && !kid(kid(prev, 'pPr'), 'sectPr')) {
-          holder = prev;
-          all(holder, 'br').filter(b => attr(b, 'type') === 'page').forEach(b => b.parentNode.removeChild(b));
-          delProp(pPr(holder), 'pageBreakBefore');
+        let holder, sp;
+        const prevSect = prev && prev.localName === 'p' ? kid(kid(prev, 'pPr'), 'sectPr') : null;
+        if (prevSect) {
+          // já existe quebra de seção logo antes da introdução: reaproveita (duas seguidas criariam uma página em branco)
+          holder = prev; sp = prevSect;
+          kids(sp, 'headerReference').forEach(x => sp.removeChild(x)); kids(sp, 'footerReference').forEach(x => sp.removeChild(x));
+          delProp(sp, 'titlePg'); delProp(sp, 'pgNumType');
+          delProp(sp, 'type'); insertOrdered(sp, mk(doc, 'type', { val: 'nextPage' }), SECT_ORDER);
+          setProp(sp, 'pgSz', { w: 11906, h: 16838 }, SECT_ORDER);
+          if (o.hasCover) insertOrdered(sp, mk(doc, 'pgNumType', { start: 0 }), SECT_ORDER);
+        } else {
+          if (prev && prev.localName === 'p') {
+            holder = prev;
+            all(holder, 'br').filter(b => attr(b, 'type') === 'page').forEach(b => b.parentNode.removeChild(b));
+            delProp(pPr(holder), 'pageBreakBefore');
+          }
+          else { holder = mk(doc, 'p'); target.parentNode.insertBefore(holder, target); }
+          sp = bodySect.cloneNode(true);
+          kids(sp, 'headerReference').forEach(x => sp.removeChild(x));
+          delProp(sp, 'type'); insertOrdered(sp, mk(doc, 'type', { val: 'nextPage' }), SECT_ORDER);
+          // sempre retrato nas pré-textuais
+          setProp(sp, 'pgSz', { w: 11906, h: 16838 }, SECT_ORDER);
+          if (o.hasCover) insertOrdered(sp, mk(doc, 'pgNumType', { start: 0 }), SECT_ORDER);
+          insertOrdered(pPr(holder), sp, PPR_ORDER);
         }
-        else { holder = mk(doc, 'p'); target.parentNode.insertBefore(holder, target); }
-        const sp = bodySect.cloneNode(true);
-        kids(sp, 'headerReference').forEach(x => sp.removeChild(x));
-        delProp(sp, 'type'); insertOrdered(sp, mk(doc, 'type', { val: 'nextPage' }), SECT_ORDER);
-        // sempre retrato nas pré-textuais
-        setProp(sp, 'pgSz', { w: 11906, h: 16838 }, SECT_ORDER);
-        if (o.hasCover) insertOrdered(sp, mk(doc, 'pgNumType', { start: 0 }), SECT_ORDER);
-        insertOrdered(pPr(holder), sp, PPR_ORDER);
         // seções anteriores (se houver várias): também sem cabeçalho, contagem começa na primeira
         const pre = all(body, 'sectPr').filter(s => s !== sp && s !== bodySect && (s.compareDocumentPosition ? (s.compareDocumentPosition(sp) & 4) : true));
         if (pre.length && o.hasCover) { delProp(sp, 'pgNumType'); insertOrdered(pre[0], mk(doc, 'pgNumType', { start: 0 }), SECT_ORDER); }
@@ -1261,6 +1421,7 @@
     let mgSent = '';
     for (const s of sents) {
       const l = low(s); if (!/margem|margens/.test(l)) continue;
+      if (/paragraf|recuo|iniciad|afastamento|citac|entre linhas/.test(l)) continue; // fala de recuo, não de margem da página
       const nums = [...l.matchAll(NUMCM)].map(m => ({ v: N(m[1]), i: m.index, e: m.index + m[0].length }));
       if (!nums.length) continue;
       const before = Object.keys(mg).length;
@@ -1309,8 +1470,9 @@
         if (v) { rules.lineSpacing = v; ev('lineSpacing', 'Entrelinha do texto', String(v).replace('.', ','), s); }
       }
       // recuo do parágrafo
-      if (rules.indentCm == null && /(paragrafo|primeira linha)/.test(l) && /(recuo|entrada|adentramento|tabulac|afastamento)/.test(l) && !aboutQuote) {
-        const m = [...l.matchAll(NUMCM)].map(x => N(x[1])).find(v => v > 0 && v <= 3);
+      if (rules.indentCm == null && /(paragrafo|primeira linha)/.test(l) && /(recuo|entrada|adentramento|tabulac|afastamento|iniciad)/.test(l) && !aboutQuote && !/sem (afastamento|recuo)|referenc/.test(l)) {
+        // ignora números de entrelinha (“espaçamento entre linhas de 1,5 cm”)
+        const m = [...l.matchAll(NUMCM)].filter(x => !/(entre linhas|espacamento)[^.]{0,20}$/.test(l.slice(Math.max(0, x.index - 40), x.index))).map(x => N(x[1])).find(v => v > 0 && v <= 3);
         if (m != null) { rules.indentCm = m; ev('indentCm', 'Recuo da primeira linha', String(m).replace('.', ',') + ' cm', s); }
       }
       // recuo da citação longa
@@ -1395,7 +1557,8 @@
       if (left >= 1.5 * CM && first < 100) { if (left <= 6 * CM && !/apresentad[oa]|requisito|obten[çc][ãa]o do t[íi]tulo/i.test(t)) { W2(0, qinds, cm(left), t.length); W2(0, qsizes, sz / 2, t.length); } continue; }
       W2(0, sizes, sz / 2, t.length);
       if (sp2 && (!attr(sp2, 'lineRule') || attr(sp2, 'lineRule') === 'auto') && attr(sp2, 'line')) W2(0, lines, Math.round(+attr(sp2, 'line') / 240 * 100) / 100, t.length);
-      W2(0, inds, cm(first), t.length);
+      const firstRun = all(p, 'r')[0]; const startsTab = firstRun && Array.from(firstRun.childNodes).some(n => n.nodeType === 1 && n.localName === 'tab') && !(kid(firstRun, 't') && kid(firstRun, 't').textContent.trim());
+      W2(0, inds, first > 0 ? cm(first) : (startsTab || /^\s{3,}/.test(pText(p)) ? 1.25 : 0), t.length);
       const jc = attr(kid(pp, 'jc') || sProp(st, 'pPr', 'jc'), 'val'); if (jc) W2(0, jcs, jc, t.length);
     }
     const top = m => { const e = Object.entries(m).filter(([k]) => k !== ''); e.sort((a, b) => b[1] - a[1]); return e.length ? e[0][0] : null; };

@@ -375,7 +375,10 @@ $('manualFile').addEventListener('change', async () => {
       const tp = zip ? await NormaPronta.rulesFromTemplateDocx(zip, DOMParser) : NormaPronta.rulesFromTemplatePdf(pages);
       // a formatação do modelo manda; o que estiver escrito nele completa
       rules = Object.assign({}, man.rules, tp.rules);
-      found = tp.found.concat(man.found.filter(x => !tp.found.some(y => y.field === x.field)));
+      // o que está escrito no modelo vale mais para recuos e entrelinhas (as instruções são explícitas)
+      const TEXT_WINS = ['indentCm', 'lineSpacing', 'refsLine', 'refsAlign', 'quoteIndentCm', 'smallSize'];
+      TEXT_WINS.forEach(k => { if (man.rules[k] != null) rules[k] = man.rules[k]; });
+      found = tp.found.filter(y => !(TEXT_WINS.includes(y.field) && man.rules[y.field] != null)).concat(man.found.filter(x => !tp.found.some(y => y.field === x.field) || (TEXT_WINS.includes(x.field))));
       kind = zip ? 'modelo' : 'modelo em PDF';
     }
     const r = Object.assign({}, ABNT, { h: JSON.parse(JSON.stringify(ABNT.h)) });
@@ -443,6 +446,7 @@ let extra = {};
 const EXTRAS = [
   { key: 'fixMultiTitle', has: d => d.multiTitle, txt: d => plural(d.multiTitle, 'título de seção ocupa', 'títulos de seção ocupam') + ' mais de uma linha: alinhar a 2ª linha embaixo da primeira letra do título' },
   { key: 'fixFootHang', has: d => d.footLong, txt: d => plural(d.footLong, 'nota de rodapé tem', 'notas de rodapé têm') + ' mais de uma linha: alinhar as linhas seguintes embaixo do texto da nota' },
+  { key: 'fixFloatFigs', has: d => d.floatFigs, txt: d => plural(d.floatFigs, 'grupo de fotos soltas pode', 'grupos de fotos soltas podem') + ' virar tabela organizada (legenda em cima, foto, fonte embaixo, lado a lado). Grupos que o app não consegue montar com segurança ficam como o aluno fez' },
   { key: 'fixCIP', has: d => d.cip, txt: () => 'Há ficha catalográfica (verso da folha de rosto): tirar essa página da contagem' }
 ];
 function renderExtra(rep) {
