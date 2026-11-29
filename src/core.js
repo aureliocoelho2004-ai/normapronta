@@ -230,6 +230,15 @@
     if (!rs.length) return false;
     return rs.every(r => { const b = kid(kid(r, 'rPr'), 'b'); return b && attr(b, 'val') !== '0' && attr(b, 'val') !== 'false'; });
   }
+  // nome próprio sugestivamente feminino (heurística de terminação + lista)
+  const FEM_LIST = /^(beatriz|isabel|raquel|rute|ruth|ester|esther|lourdes|in[êe]s|mercedes|carmen|ingrid|miriam|mirian|lilian|vivian|abigail|iris|[íi]ris|ketlen|kelly|nicole|nathalie|joyce|grace|ellen|helen|karen|evelyn|jennifer|rachel|sarah|deborah|dalila|yasmin|jasmin|thais|tha[íi]s|la[íi]s|lais|ma[íi]s|mais|ana[íi]s|denise|alice|clarice|berenice|eunice|irene|marlene|darlene|ivone|yvone|simone|aline|elaine|ruth|luz|flor|miriam|noemi|nair|zuleide|adelaide|neide|cleide|aparecida|lucimar|rosimar|edinalva)$/i;
+  const MASC_A = /^(luca|lucca|joshua|nicola|mustafa|isaia|jeremia|batista|jonatha|garcia|costa|souza|sousa|silva|moura|rocha|cunha|vieira|pereira|oliveira|ferreira)$/i;
+  function isFeminineName(n) {
+    const w = deaccent(String(n).toLowerCase());
+    if (FEM_LIST.test(w) || FEM_LIST.test(String(n).toLowerCase())) return true;
+    if (MASC_A.test(w)) return false;
+    return /a$/.test(w) || /(iane|ane|ine|ice|elle|ele|eire|lene|zete|sete|ete)$/.test(w) && !/^(rene|jose|alexandre|felipe|filipe|andre|henrique|rique|jorge|ete)$/.test(w);
+  }
   function isUpper(s) { return s === s.toUpperCase() && /\p{L}/u.test(s); }
   // largura aproximada de um texto em fonte 12 (cm): maiúsculas ~0,27 cm, demais ~0,2 cm
   function estWidthCm(t, caps) { let w = 0; for (const ch of t) w += /\s/.test(ch) ? 0.11 : (caps || /[A-ZÀ-Ý0-9]/.test(ch)) ? 0.27 : 0.2; return w; }
@@ -940,6 +949,16 @@
         if (x._region === 'pre') {
           // palavra de modelo esquecida antes do nome do orientador
           edit(x, /(\b(?:Prof(?:a|ª)?\.?|Professor(?:a)?|Dr(?:a|ª)?\.?)\s+)(T[íi]tulo|Nome)\s+(?=\p{Lu})/gu, (m, a) => a, 'placeholder', 'Palavra de modelo esquecida antes do nome do orientador');
+          // professora/doutora: “Prof.”/“Dr.” antes de nome feminino → “Profa.”/“Dra.”
+          edit(x, /(\b(?:do|pelo|ao|no|o|Do|Pelo|Ao|No|O)\s+)?\b(Prof\.|Prof(?=\s)|Professor(?=\s)|Dr\.|Dr(?=\s))(\s+)((?:(?:Dr|Me|Ms|Esp)\.?\s+)?)((?:(?:T[íi]tulo|Nome)\s+)?)(\p{Lu}[\p{Ll}\p{M}]+)/gu,
+            (m, pre, t, sp, t2, ph, nm) => {
+              if (!isFeminineName(nm)) return m;
+              const fem = z => z.replace(/^Professor$/, 'Professora').replace(/^Prof\.?$/, 'Profa.').replace(/^Dr\.?$/, 'Dra.');
+              const t2f = t2 ? t2.replace(/^(Dr)\.?/, 'Dra.') : t2;
+              const ART = { do: 'da', pelo: 'pela', ao: 'à', no: 'na', o: 'a' };
+              const pref = pre ? pre.replace(/^\S+/, w => { const f = ART[w.toLowerCase()]; return w[0] === w[0].toUpperCase() ? f[0].toUpperCase() + f.slice(1) : f; }) : '';
+              return pref + fem(t) + sp + t2f + ph + nm;
+            }, 'profa', 'Título no masculino antes de nome feminino (“Prof.” → “Profa.”, “Dr.” → “Dra.”)');
           // nome do orientador com sobrenome em minúscula
           edit(x, /(\b(?:Prof(?:a|ª)?\.?|Professor(?:a)?)\s+(?:(?:Dr|Dra|Me|Ma|Esp)(?:a|ª)?\.?\s+)?)((?:\p{L}+\s+){1,6}\p{L}+)(?=\s*(?:,|\.|$|\s+como\b|\s+e\s+co))/gu,
             (m, a, nm) => { const w = nm.split(/\s+/); if (!/^\p{Lu}/u.test(w[0])) return m; return a + w.map(z => PART.test(z) ? z.toLowerCase() : z[0].toUpperCase() + z.slice(1)).join(' '); }, 'namecase', 'Nome do orientador com inicial minúscula');
