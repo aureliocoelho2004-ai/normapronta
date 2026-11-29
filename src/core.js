@@ -403,6 +403,8 @@
       // narrativa: SILVA (2020) / SILVA et al. (2020)
       s = s.replace(/\b(\p{Lu}[\p{Lu}'’\-]{2,})(\s+et\s+al\.?)?(\s*\(\d{4})/gu, (m, w, ea, rest) => (rep.surnames.has(deaccent(w)) ? (rep.diag.citUpper++, titleCase(w)) : w) + (ea || '') + rest);
       s = s.replace(/\bet\s+al\b\.?/g, 'et al.').replace(/\bet al\.\./g, 'et al.');
+      // NBR 10520:2023: sem ponto final entre o trecho citado e a chamada: “... texto” (Silva, 2020, p. 3).
+      s = s.replace(/\.(["”])(\s*\([^()]{2,200}?\d{4}[a-z]?[^()]*\))\.?/g, (m, q, cit) => { rep.diag.citDot = (rep.diag.citDot || 0) + 1; return q + cit + '.'; });
       if (s !== o) { t.textContent = s; setPreserve(t); n++; }
     }
     // itálico em et al. e apud
@@ -439,7 +441,7 @@
     const land = old && attr(old, 'orient') === 'landscape';
     setProp(sp, 'pgSz', land ? { w: 16838, h: 11906, orient: 'landscape' } : { w: 11906, h: 16838 }, SECT_ORDER);
     // anverso: esquerda/superior 3 cm; direita/inferior 2 cm
-    setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: 709, footer: 709, gutter: 0 }, SECT_ORDER);
+    setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: 1134, footer: 1134, gutter: 0 }, SECT_ORDER);
     delProp(sp, 'pgNumType');
     const cols = kid(sp, 'cols'); if (cols && +attr(cols, 'num') > 1) setProp(sp, 'cols', { space: 708 }, SECT_ORDER);
   }
@@ -710,7 +712,25 @@
         if (idx < coverEnd) setPara(p, { spacing: { before: 0, after: 0, line: 240 } });
         if (/^(RESUMO|ABSTRACT|RESUMEN)/.test(preTitle) && tt) {
           setPara(p, { jc: 'both', ind: { left: 0, firstLine: 0 }, spacing: { before: 0, after: 0, line: o.LINE } });
-          if (/^(palavras?-chave|keywords?|palabras clave)\s*:/i.test(tt)) { setPara(p, { spacing: { before: o.LINE, after: 0, line: o.LINE } }); inc('Resumo em parágrafo único, palavras-chave destacadas (NBR 6028)'); }
+          if (/^(palavras?-chave|keywords?|palabras clave)\s*:/i.test(tt)) {
+            setPara(p, { spacing: { before: o.LINE, after: 0, line: o.LINE } }); inc('Resumo em parágrafo único, palavras-chave destacadas (NBR 6028)');
+            // NBR 6028:2021: palavras-chave separadas por ponto e vírgula e finalizadas por ponto
+            const ts = textNodes(p); const ci = ts.findIndex(t => t.textContent.includes(':'));
+            if (ci >= 0) {
+              const head = ts[ci].textContent, k = head.indexOf(':');
+              const rest = head.slice(k + 1) + ts.slice(ci + 1).map(t => t.textContent).join('');
+              let fixed = rest.trim().replace(/\s*[.,;]\s*$/, '').split(/\s*[;.,]\s+|\s*;\s*/).map(x => x.trim()).filter(Boolean).join('; ');
+              fixed = ' ' + fixed + '.';
+              if (fixed.trim() !== rest.trim()) {
+                ts[ci].textContent = head.slice(0, k + 1) + (ci + 1 < ts.length ? '' : fixed); setPreserve(ts[ci]);
+                if (ci + 1 < ts.length) { ts[ci + 1].textContent = fixed; setPreserve(ts[ci + 1]); for (let z = ci + 2; z < ts.length; z++) ts[z].textContent = ''; }
+                inc('Palavras-chave separadas por ponto e vírgula e finalizadas por ponto (NBR 6028:2021)');
+              }
+            }
+          } else if (/^RESUMO/.test(preTitle)) rep._resumoWords = (rep._resumoWords || 0) + (tt.match(/\S+/g) || []).length;
+        } else if (/^(DEDICAT|EP[ÍI]GRAFE)/.test(preTitle) && tt) {
+          setPara(p, { jc: 'both', ind: { left: 8 * CM, firstLine: 0 }, spacing: { before: 0, after: 0, line: o.LINE } });
+          inc('Dedicatória e epígrafe alinhadas do meio da mancha para a direita (NBR 14724:2024)');
         } else if (/apresentad[oa]\s+(ao|à|a)|requisito\s+parcial|como\s+requisito|para\s+obten[çc][ãa]o\s+do\s+t[íi]tulo/i.test(tt)) {
           setPara(p, { jc: 'both', ind: { left: 8 * CM, firstLine: 0 }, spacing: { before: 0, after: 0, line: 240 } });
           inc('Natureza do trabalho recuada do meio da mancha, espaço simples');
@@ -906,6 +926,8 @@
     // avisos
     const capCount = paras.filter(p => p.parentNode && /\bcap[íi]tulos?\b/i.test(pText(p))).length;
     if (capCount) rep.warnings.push('A palavra “capítulo” aparece em ' + capCount + ' parágrafo(s). A NBR 14724:2024 divide o trabalho em “seções”; troque por “seção” onde se referir à estrutura do trabalho.');
+    if (rep._resumoWords && (rep._resumoWords < 150 || rep._resumoWords > 500)) rep.warnings.push('O resumo tem cerca de ' + rep._resumoWords + ' palavras. Para trabalhos acadêmicos, a NBR 6028:2021 pede de 150 a 500 palavras. Avise o aluno: isso é conteúdo, não formatação.');
+    if (paras.some(p => /^(DEDICAT[ÓO]RIA|EP[ÍI]GRAFE)$/i.test(pText(p).trim()))) rep.warnings.push('Dedicatória e epígrafe não levam título (NBR 14724:2024, 5.2.4). O título foi mantido; confira com o aluno se pode ser retirado.');
     if (!refParas.length) rep.warnings.push('Não encontrei a seção REFERÊNCIAS. Confira se o título está escrito exatamente “REFERÊNCIAS”.');
     if (rep.refNoAuthor.length) rep.warnings.push(rep.refNoAuthor.length + ' referência(s) sem autoria pessoal reconhecida (entidade ou título como entrada). Confira manualmente: “' + rep.refNoAuthor.slice(0, 3).join('”, “') + '”.');
     if (rep.refNoEmph.length) rep.warnings.push(rep.refNoEmph.length + ' referência(s) sem destaque no título (negrito ou itálico, NBR 6023). Ex.: “' + rep.refNoEmph.slice(0, 2).join('”, “') + '”.');
