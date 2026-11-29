@@ -443,7 +443,7 @@
     const land = old && attr(old, 'orient') === 'landscape';
     setProp(sp, 'pgSz', land ? { w: 16838, h: 11906, orient: 'landscape' } : { w: 11906, h: 16838 }, SECT_ORDER);
     // anverso: esquerda/superior 3 cm; direita/inferior 2 cm
-    setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: 1134, footer: 1134, gutter: 0 }, SECT_ORDER);
+    setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: Math.max(567, Math.min(1134, o.MAR.top - 400)), footer: Math.max(567, Math.min(1134, o.MAR.bottom - 400)), gutter: 0 }, SECT_ORDER);
     delProp(sp, 'pgNumType');
     const cols = kid(sp, 'cols'); if (cols && +attr(cols, 'num') > 1) setProp(sp, 'cols', { space: 708 }, SECT_ORDER);
   }
@@ -640,7 +640,7 @@
       if (manualToc.has(p)) {
         const e = manualToc.get(p); const lv = Math.min(5, e.num ? e.num.split('.').length : 1);
         cleanRuns(p, o);
-        if (REF_WRONG.test(((e.num ? e.num + ' ' : '') + e.label).trim()) || REF_TITLE.test(e.label.trim()) && e.num) { e.num = ''; e.label = 'REFERÊNCIAS'; }
+        if (o.refsTitleFix !== false && REF_WRONG.test(((e.num ? e.num + ' ' : '') + e.label).trim()) || REF_TITLE.test(e.label.trim()) && e.num) { e.num = ''; e.label = 'REFERÊNCIAS'; }
         replaceAllText(p, (e.num ? e.num + ' ' : '') + e.label);
         all(p, 'r').forEach(r => { all(r, 'tab').concat(all(r, 'ptab')).forEach(t => t.parentNode.removeChild(t)); ['b', 'i', 'caps', 'u'].forEach(k => delProp(kid(r, 'rPr'), k)); });
         const runs = all(p, 'r'), last = runs[runs.length - 1];
@@ -677,7 +677,7 @@
         }
         if (h.kind === 'post') {
           region = h.refs ? 'refs' : 'post';
-          if (h.refs && REF_WRONG.test(tt.replace(/[.:]\s*$/, '')) || (h.refs && /^\d/.test(tt) && !/BIBLIOGRAFIA/i.test(tt))) {
+          if (o.refsTitleFix !== false && h.refs && REF_WRONG.test(tt.replace(/[.:]\s*$/, '')) || (o.refsTitleFix !== false && h.refs && /^\d/.test(tt) && !/BIBLIOGRAFIA/i.test(tt))) {
             const old = tt.replace(/[.:]\s*$/, '');
             replaceAllText(p, 'REFERÊNCIAS'); rep.diag.refTitle = old;
             rep.notes.push('O título “' + old + '” foi trocado por “REFERÊNCIAS”, sem número: é o nome que a ABNT NBR 14724:2024 dá a esse elemento pós-textual obrigatório. ' + (/REFERENCIA[LIS]/i.test(old) ? '“Referencial bibliográfico” não é um nome previsto na norma.' : /BIBLIOGR/i.test(old) ? '“Referências bibliográficas” é a forma antiga: a lista inclui sites, leis e outros documentos, não só livros.' : 'Na norma, esse título não leva número de seção.'));
@@ -730,7 +730,7 @@
             setPara(p, { spacing: { before: o.LINE, after: 0, line: o.LINE } }); inc('Resumo em parágrafo único, palavras-chave destacadas (NBR 6028)');
             // NBR 6028:2021: palavras-chave separadas por ponto e vírgula e finalizadas por ponto
             const ts = textNodes(p); const ci = ts.findIndex(t => t.textContent.includes(':'));
-            if (ci >= 0) {
+            if (ci >= 0 && o.kwFix !== false) {
               const head = ts[ci].textContent, k = head.indexOf(':');
               const rest = head.slice(k + 1) + ts.slice(ci + 1).map(t => t.textContent).join('');
               let fixed = rest.trim().replace(/\s*[.,;]\s*$/, '').split(/\s*[;.,]\s+|\s*;\s*/).map(x => x.trim()).filter(Boolean).join('; ');
@@ -1209,6 +1209,10 @@
         else if (/esquerda/.test(l)) { rules.refsAlign = 'left'; ev('refsAlign', 'Alinhamento das referências', 'à esquerda', s); }
       }
     }
+    // palavras-chave: manual ainda no padrão de 2003 (separadas por ponto)
+    for (const s of sents) { const l = low(s); if (/palavras?-chave/.test(l) && /separad[ao]s?\s+(entre si\s+)?por\s+ponto(?!\s*e\s*virgula|-e-virgula)/.test(l)) { rules.kwPeriod = true; ev('kwPeriod', 'Palavras-chave', 'separadas por ponto (regra do manual)', s); break; } }
+    // título da lista de referências exigido pelo manual
+    for (const s of sents) { if (/REFER[ÊE]NCIAS\s+BIBLIOGR[ÁA]FICAS/.test(s) && !/\bn[ãa]o\b.{0,60}REFER[ÊE]NCIAS\s+BIBLIOGR/i.test(s)) { rules.refsTitleKeep = true; ev('refsTitleKeep', 'Título das referências', '“REFERÊNCIAS BIBLIOGRÁFICAS” (o manual usa este título)', s); break; } }
     return { rules, found };
   }
   const api = { rulesFromManualText, extractPdfPages, formatDocx, buildDocxFromBlocks, blocksFromPdfPages, parseAuthors };

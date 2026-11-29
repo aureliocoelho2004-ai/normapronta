@@ -142,6 +142,8 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
           </div>
           <label class="chk"><input type="checkbox" id="r_rg"><span>Linha em branco entre as referências</span></label>
           <label class="chk"><input type="checkbox" id="r_np"><span>Seções primárias começam em nova página</span></label>
+          <label class="chk"><input type="checkbox" id="r_rt"><span>Padronizar o título da lista como “REFERÊNCIAS” (NBR 14724:2024)</span></label>
+          <label class="chk"><input type="checkbox" id="r_kw"><span>Palavras-chave separadas por ponto e vírgula (NBR 6028:2021)</span></label>
           <label class="field" style="margin-top:6px">Texto da fonte em ilustrações próprias<input id="r_src" type="text"></label>
           <table class="htab"><caption>Destaque dos títulos de seção</caption>
             <thead><tr><th>Seção</th><th>Negrito</th><th>Maiúsculas</th><th>Itálico</th><th>Centralizado</th></tr></thead>
@@ -688,7 +690,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
     const land = old && attr(old, 'orient') === 'landscape';
     setProp(sp, 'pgSz', land ? { w: 16838, h: 11906, orient: 'landscape' } : { w: 11906, h: 16838 }, SECT_ORDER);
     // anverso: esquerda/superior 3 cm; direita/inferior 2 cm
-    setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: 1134, footer: 1134, gutter: 0 }, SECT_ORDER);
+    setProp(sp, 'pgMar', { top: o.MAR.top, right: o.MAR.right, bottom: o.MAR.bottom, left: o.MAR.left, header: Math.max(567, Math.min(1134, o.MAR.top - 400)), footer: Math.max(567, Math.min(1134, o.MAR.bottom - 400)), gutter: 0 }, SECT_ORDER);
     delProp(sp, 'pgNumType');
     const cols = kid(sp, 'cols'); if (cols && +attr(cols, 'num') > 1) setProp(sp, 'cols', { space: 708 }, SECT_ORDER);
   }
@@ -885,7 +887,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
       if (manualToc.has(p)) {
         const e = manualToc.get(p); const lv = Math.min(5, e.num ? e.num.split('.').length : 1);
         cleanRuns(p, o);
-        if (REF_WRONG.test(((e.num ? e.num + ' ' : '') + e.label).trim()) || REF_TITLE.test(e.label.trim()) && e.num) { e.num = ''; e.label = 'REFERÊNCIAS'; }
+        if (o.refsTitleFix !== false && REF_WRONG.test(((e.num ? e.num + ' ' : '') + e.label).trim()) || REF_TITLE.test(e.label.trim()) && e.num) { e.num = ''; e.label = 'REFERÊNCIAS'; }
         replaceAllText(p, (e.num ? e.num + ' ' : '') + e.label);
         all(p, 'r').forEach(r => { all(r, 'tab').concat(all(r, 'ptab')).forEach(t => t.parentNode.removeChild(t)); ['b', 'i', 'caps', 'u'].forEach(k => delProp(kid(r, 'rPr'), k)); });
         const runs = all(p, 'r'), last = runs[runs.length - 1];
@@ -922,7 +924,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         }
         if (h.kind === 'post') {
           region = h.refs ? 'refs' : 'post';
-          if (h.refs && REF_WRONG.test(tt.replace(/[.:]\s*$/, '')) || (h.refs && /^\d/.test(tt) && !/BIBLIOGRAFIA/i.test(tt))) {
+          if (o.refsTitleFix !== false && h.refs && REF_WRONG.test(tt.replace(/[.:]\s*$/, '')) || (o.refsTitleFix !== false && h.refs && /^\d/.test(tt) && !/BIBLIOGRAFIA/i.test(tt))) {
             const old = tt.replace(/[.:]\s*$/, '');
             replaceAllText(p, 'REFERÊNCIAS'); rep.diag.refTitle = old;
             rep.notes.push('O título “' + old + '” foi trocado por “REFERÊNCIAS”, sem número: é o nome que a ABNT NBR 14724:2024 dá a esse elemento pós-textual obrigatório. ' + (/REFERENCIA[LIS]/i.test(old) ? '“Referencial bibliográfico” não é um nome previsto na norma.' : /BIBLIOGR/i.test(old) ? '“Referências bibliográficas” é a forma antiga: a lista inclui sites, leis e outros documentos, não só livros.' : 'Na norma, esse título não leva número de seção.'));
@@ -975,7 +977,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
             setPara(p, { spacing: { before: o.LINE, after: 0, line: o.LINE } }); inc('Resumo em parágrafo único, palavras-chave destacadas (NBR 6028)');
             // NBR 6028:2021: palavras-chave separadas por ponto e vírgula e finalizadas por ponto
             const ts = textNodes(p); const ci = ts.findIndex(t => t.textContent.includes(':'));
-            if (ci >= 0) {
+            if (ci >= 0 && o.kwFix !== false) {
               const head = ts[ci].textContent, k = head.indexOf(':');
               const rest = head.slice(k + 1) + ts.slice(ci + 1).map(t => t.textContent).join('');
               let fixed = rest.trim().replace(/\s*[.,;]\s*$/, '').split(/\s*[;.,]\s+|\s*;\s*/).map(x => x.trim()).filter(Boolean).join('; ');
@@ -1454,6 +1456,10 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         else if (/esquerda/.test(l)) { rules.refsAlign = 'left'; ev('refsAlign', 'Alinhamento das referências', 'à esquerda', s); }
       }
     }
+    // palavras-chave: manual ainda no padrão de 2003 (separadas por ponto)
+    for (const s of sents) { const l = low(s); if (/palavras?-chave/.test(l) && /separad[ao]s?\s+(entre si\s+)?por\s+ponto(?!\s*e\s*virgula|-e-virgula)/.test(l)) { rules.kwPeriod = true; ev('kwPeriod', 'Palavras-chave', 'separadas por ponto (regra do manual)', s); break; } }
+    // título da lista de referências exigido pelo manual
+    for (const s of sents) { if (/REFER[ÊE]NCIAS\s+BIBLIOGR[ÁA]FICAS/.test(s) && !/\bn[ãa]o\b.{0,60}REFER[ÊE]NCIAS\s+BIBLIOGR/i.test(s)) { rules.refsTitleKeep = true; ev('refsTitleKeep', 'Título das referências', '“REFERÊNCIAS BIBLIOGRÁFICAS” (o manual usa este título)', s); break; } }
     return { rules, found };
   }
   const api = { rulesFromManualText, extractPdfPages, formatDocx, buildDocxFromBlocks, blocksFromPdfPages, parseAuthors };
@@ -1479,12 +1485,14 @@ function pick(f) {
   if (/\.docx$/i.test(f.name)) detectFont(f);
 }
 // mantém a fonte que o aluno já usa (Arial ou Times), a não ser que o perfil da instituição exija outra
+let fontLocked = false; // fonte definida pelo manual/perfil ou escolhida à mão: o manual prevalece
+document.addEventListener('change', e => { if (e.isTrusted && e.target && e.target.name === 'font') fontLocked = true; });
 async function detectFont(f) {
   try {
     const z = await JSZip.loadAsync(f); const x = await z.file('word/document.xml').async('string');
     let a = (x.match(/w:ascii="Arial"/g) || []).length, t = (x.match(/w:ascii="Times New Roman"/g) || []).length;
     if (a + t < 5 && z.file('word/styles.xml')) { const st = await z.file('word/styles.xml').async('string'); const m = st.match(/<w:docDefaults>[\s\S]*?w:ascii="([^"]+)"/); if (m) { if (/Arial/.test(m[1])) a = 1; else if (/Times/.test(m[1])) t = 1; } }
-    if ($('prof') && $('prof').value) return;
+    if (fontLocked || ($('prof') && $('prof').value)) return;
     const want = a > t ? 'Arial' : t > a ? 'Times New Roman' : null; if (!want) return;
     const el = document.querySelector('[name=font][value="' + want + '"]'); if (el && !el.checked) { el.checked = true; $('status').textContent = 'Fonte do trabalho mantida: ' + want + ' (aceita pela ABNT).'; }
   } catch (e) {}
@@ -1499,7 +1507,7 @@ document.addEventListener('dragover', e => e.preventDefault()); document.addEven
 
 // ---- regras da instituição ----
 const ABNT = { name: 'ABNT padrão (NBR 14724:2024)', font: 'Times New Roman', fig: 'center', mt: 3, ml: 3, mb: 2, mr: 2, fs: 12, ss: 10, ls: 1.5, ind: 1.25, qind: 4, pn: 'top-right',
-  rl: 1, ra: 'left', rg: true, np: true, src: 'Fonte: elaborado pelo próprio autor.',
+  rl: 1, ra: 'left', rg: true, np: true, rt: true, kw: true, src: 'Fonte: elaborado pelo próprio autor.',
   h: [null, { b: 1, caps: 1 }, { caps: 1 }, { b: 1 }, {}, { i: 1 }] };
 const HNAMES = [null, '1 Primária', '1.1 Secundária', '1.1.1 Terciária', '1.1.1.1 Quaternária', '1.1.1.1.1 Quinária'];
 $('htb').innerHTML = [1, 2, 3, 4, 5].map(lv => '<tr><td>' + HNAMES[lv] + '</td>' + ['b', 'caps', 'i', 'center'].map(k => '<td><input type="checkbox" id="h' + lv + k + '" aria-label="' + HNAMES[lv] + ' ' + k + '"></td>').join('') + '</tr>').join('');
@@ -1510,7 +1518,7 @@ function writeRules(r) {
   const set = (id, v) => { $(id).value = String(v); };
   set('r_mt', r.mt); set('r_ml', r.ml); set('r_mb', r.mb); set('r_mr', r.mr); set('r_fs', r.fs); set('r_ss', r.ss);
   set('r_ls', r.ls); set('r_ind', r.ind); set('r_qind', r.qind); set('r_pn', r.pn); set('r_rl', r.rl); set('r_ra', r.ra);
-  $('r_rg').checked = !!r.rg; $('r_np').checked = !!r.np; $('r_src').value = r.src || '';
+  $('r_rg').checked = !!r.rg; $('r_np').checked = !!r.np; $('r_rt').checked = r.rt !== false; $('r_kw').checked = r.kw !== false; $('r_src').value = r.src || '';
   for (let lv = 1; lv <= 5; lv++) for (const k of ['b', 'caps', 'i', 'center']) $('h' + lv + k).checked = !!((r.h && r.h[lv]) || {})[k];
   const f = document.querySelector('[name=font][value="' + r.font + '"]'); if (f) f.checked = true;
   const g = document.querySelector('[name=fig][value="' + r.fig + '"]'); if (g) g.checked = true;
@@ -1520,13 +1528,13 @@ function readRules() {
   const h = [null]; for (let lv = 1; lv <= 5; lv++) { h[lv] = {}; for (const k of ['b', 'caps', 'i', 'center']) if ($('h' + lv + k).checked) h[lv][k] = 1; }
   return { font: document.querySelector('[name=font]:checked').value, fig: document.querySelector('[name=fig]:checked').value,
     mt: num('r_mt', 3), ml: num('r_ml', 3), mb: num('r_mb', 2), mr: num('r_mr', 2), fs: num('r_fs', 12), ss: num('r_ss', 10), ls: num('r_ls', 1.5),
-    ind: num('r_ind', 1.25), qind: num('r_qind', 4), pn: $('r_pn').value, rl: num('r_rl', 1), ra: $('r_ra').value, rg: $('r_rg').checked, np: $('r_np').checked,
+    ind: num('r_ind', 1.25), qind: num('r_qind', 4), pn: $('r_pn').value, rl: num('r_rl', 1), ra: $('r_ra').value, rg: $('r_rg').checked, np: $('r_np').checked, rt: $('r_rt').checked, kw: $('r_kw').checked,
     src: $('r_src').value.trim(), h };
 }
 function rulesToOpts(r) {
   return { font: r.font, figAlign: r.fig, fontSize: r.fs, smallSize: r.ss, lineSpacing: r.ls, margins: { top: r.mt, left: r.ml, bottom: r.mb, right: r.mr },
     indentCm: r.ind, indent: r.ind > 0, quoteIndentCm: r.qind, longQuoteIndent: r.qind > 0, pageNumPos: r.pn, headings: r.h,
-    refsLine: r.rl, refsGap: r.rg, refsAlign: r.ra, pageBreaks: r.np, sourceText: r.src || 'Fonte: elaborado pelo próprio autor.' };
+    refsLine: r.rl, refsGap: r.rg, refsAlign: r.ra, pageBreaks: r.np, refsTitleFix: r.rt !== false, kwFix: r.kw !== false, sourceText: r.src || 'Fonte: elaborado pelo próprio autor.' };
 }
 function fillProfiles(selName) {
   const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b, 'pt'));
@@ -1573,6 +1581,7 @@ $('manualFile').addEventListener('change', async () => {
     if (rules.margins) { r.mt = rules.margins.top; r.ml = rules.margins.left; r.mb = rules.margins.bottom; r.mr = rules.margins.right; }
     if (rules.indentCm != null) r.ind = rules.indentCm; if (rules.quoteIndentCm != null) r.qind = rules.quoteIndentCm; if (rules.pageNumPos) r.pn = rules.pageNumPos;
     if (rules.headCenter) r.h[1] = Object.assign({}, r.h[1], { center: 1 });
+    if (rules.kwPeriod) r.kw = false; if (rules.refsTitleKeep) r.rt = false; if (rules.font) fontLocked = true;
     if (rules.refsLine) r.rl = rules.refsLine; if (rules.refsGap != null) r.rg = rules.refsGap; if (rules.refsAlign) r.ra = rules.refsAlign;
     writeRules(r); $('rulesBox').open = true; $('prof').value = '';
     $('profName').value = f.name.replace(/\.(pdf|docx)$/i, '').replace(/[_-]+/g, ' ').slice(0, 40);
