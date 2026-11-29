@@ -1420,7 +1420,34 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         const target = paras[firstText];
         let prev = target.previousSibling; while (prev && prev.nodeType !== 1) prev = prev.previousSibling;
         let holder, sp;
-        const prevSect = prev && prev.localName === 'p' ? kid(kid(prev, 'pPr'), 'sectPr') : null;
+        // procura uma quebra de seção já existente logo antes da introdução, pulando só parágrafos vazios
+        let prevSect = null;
+        {
+          const empties = []; let q = prev;
+          while (q && q.localName === 'p') {
+            const qs = kid(kid(q, 'pPr'), 'sectPr');
+            if (qs) { prevSect = qs; prev = q; break; }
+            if (pText(q).trim() || hasDrawing(q)) break;
+            empties.push(q); q = q.previousSibling; while (q && q.nodeType !== 1) q = q.previousSibling;
+          }
+          // duas quebras de seção seguidas (só com vazios no meio) viram uma só
+          while (prevSect) {
+            let b = prev.previousSibling; const mid = [];
+            while (b && (b.nodeType !== 1 || (b.localName === 'p' && !pText(b).trim() && !hasDrawing(b) && !kid(kid(b, 'pPr'), 'sectPr')))) { if (b.nodeType === 1) mid.push(b); b = b.previousSibling; }
+            const bs = b && b.localName === 'p' ? kid(kid(b, 'pPr'), 'sectPr') : null;
+            if (!bs || pText(b).trim()) break;
+            mid.forEach(m => m.parentNode.removeChild(m)); prev.parentNode.removeChild(prev);
+            prev = b; prevSect = bs;
+          }
+          if (prevSect) {
+            empties.forEach(e => e.parentNode && e.parentNode.removeChild(e)); // vazios depois da quebra virariam página em branco
+            // vazios no fim da página anterior (ex.: sobra de linhas depois do sumário) também empurram para uma página em branco
+            let b = prev.previousSibling; while (b && b.nodeType !== 1) b = b.previousSibling;
+            while (b && b.localName === 'p' && !pText(b).trim() && !hasDrawing(b) && !kid(kid(b, 'pPr'), 'sectPr') && !kid(kid(b, 'pPr'), 'framePr')) {
+              const nb = b.previousSibling; b.parentNode.removeChild(b); b = nb; while (b && b.nodeType !== 1) b = b.previousSibling;
+            }
+          }
+        }
         if (prevSect) {
           // já existe quebra de seção logo antes da introdução: reaproveita (duas seguidas criariam uma página em branco)
           holder = prev; sp = prevSect;
