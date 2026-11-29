@@ -1085,14 +1085,17 @@
     return blocks.filter(b => b.runs.length);
   }
 
-  async function extractPdfPages(pdfjsLib, data, onProgress) {
+  async function extractPdfPages(pdfjsLib, data, onProgress, opt) {
+    opt = opt || {};
     const pdf = await pdfjsLib.getDocument({ data, disableFontFace: true, isEvalSupported: false }).promise;
     const pages = [];
-    for (let n = 1; n <= pdf.numPages; n++) {
+    const last = opt.maxPages ? Math.min(pdf.numPages, opt.maxPages) : pdf.numPages;
+    for (let n = 1; n <= last; n++) {
       const page = await pdf.getPage(n);
       const vp = page.getViewport({ scale: 1 });
       const tc = await page.getTextContent();
-      try { await page.getOperatorList(); } catch (e) { }
+      if (!opt.light) { try { await page.getOperatorList(); } catch (e) { } }
+      await new Promise(r => setTimeout(r, 0)); // deixa a tela respirar entre páginas
       const fontInfo = {};
       const items = [];
       for (const it of tc.items) {
@@ -1109,7 +1112,7 @@
         items.push({ str: it.str, x: tr[4], y: vp.height - tr[5], h, w: it.width, bold: fi.bold, italic: fi.italic });
       }
       pages.push({ width: vp.width, height: vp.height, items });
-      if (onProgress) onProgress(n, pdf.numPages);
+      if (onProgress) onProgress(n, last);
     }
     return pages;
   }
@@ -1215,6 +1218,124 @@
     for (const s of sents) { if (/REFER[ÊE]NCIAS\s+BIBLIOGR[ÁA]FICAS/.test(s) && !/\bn[ãa]o\b.{0,60}REFER[ÊE]NCIAS\s+BIBLIOGR/i.test(s)) { rules.refsTitleKeep = true; ev('refsTitleKeep', 'Título das referências', '“REFERÊNCIAS BIBLIOGRÁFICAS” (o manual usa este título)', s); break; } }
     return { rules, found };
   }
-  const api = { rulesFromManualText, extractPdfPages, formatDocx, buildDocxFromBlocks, blocksFromPdfPages, parseAuthors };
+
+  // ---------- modelo (template) da instituição: lê as regras da própria formatação ----------
+  const TEMPLATE_HINTS = /nome (completo )?d[oa] (autor|aluno|estudante|discente)|t[íi]tulo do trabalho|subt[íi]tulo|lorem ipsum|digite (aqui|o)|insira (aqui|o)|\bxxx+\b|nome d[oa] (orientador|institui[çc][ãa]o|curso)|cidade\s*[–—-]?\s*(uf|estado)|\bano\b\s*$|modelo de (tcc|trabalho|monografia|artigo)/im;
+  function looksLikeTemplate(text) { const m = String(text).match(new RegExp(TEMPLATE_HINTS.source, 'gim')); return m ? m.length : 0; }
+  async function rulesFromTemplateDocx(zip, DP) {
+    const parse = s => new DP().parseFromString(s, 'application/xml');
+    const doc = parse(await zip.file('word/document.xml').async('string'));
+    const sdoc = zip.file('word/styles.xml') ? parse(await zip.file('word/styles.xml').async('string')) : null;
+    const rules = {}, found = [];
+    const add = (field, label, value, how) => found.push({ field, label, value, sentence: how });
+    const cm = tw => Math.round((+tw / CM) * 20) / 20;
+    const fmt = v => String(v).replace('.', ',');
+    // margens (última seção do documento)
+    const sps = all(doc.documentElement, 'sectPr'); const sp = sps[sps.length - 1];
+    const mg = sp && kid(sp, 'pgMar');
+    if (mg) {
+      rules.margins = { top: cm(attr(mg, 'top')), left: cm(attr(mg, 'left')), bottom: cm(attr(mg, 'bottom')), right: cm(attr(mg, 'right')) };
+      if (Object.values(rules.margins).every(v => v > 0.5 && v < 6)) add('margins', 'Margens', 'superior ' + fmt(rules.margins.top) + ' · esquerda ' + fmt(rules.margins.left) + ' · inferior ' + fmt(rules.margins.bottom) + ' · direita ' + fmt(rules.margins.right) + ' cm', 'Configuração de página do modelo');
+      else delete rules.margins;
+    }
+    // estilos
+    const styles = sdoc ? all(sdoc.documentElement, 'style') : [];
+    const styleById = {}; styles.forEach(st => { styleById[attr(st, 'styleId')] = st; });
+    const dd = sdoc && kid(sdoc.documentElement, 'docDefaults');
+    const defR = dd && kid(kid(dd, 'rPrDefault'), 'rPr'), defP = dd && kid(kid(dd, 'pPrDefault'), 'pPr');
+    const normal = styles.find(st => attr(st, 'type') === 'paragraph' && attr(st, 'default') === '1') || styleById.Normal;
+    const sProp = (st, box, name, seen = 0) => { if (!st || seen > 8) return null; const b = kid(st, box), v = b && kid(b, name); if (v) return v; const base = kid(st, 'basedOn'); return base ? sProp(styleById[attr(base, 'val')], box, name, seen + 1) : null; };
+    const fontOf = el => el && (attr(el, 'ascii') || attr(el, 'hAnsi'));
+    // corpo do texto: parágrafos comuns com bastante texto
+    const W2 = (k, m, v, n) => { m[v] = (m[v] || 0) + n; };
+    const fonts = {}, sizes = {}, lines = {}, inds = {}, jcs = {}, qinds = {}, qsizes = {};
+    const paras = all(doc.documentElement, 'p').filter(p => !ancestor(p, 'tbl') && !ancestor(p, 'txbxContent'));
+    for (const p of paras) {
+      const t = pText(p).trim(); if (t.length < 120) continue;
+      const pp = kid(p, 'pPr'), sid = attr(kid(pp, 'pStyle'), 'val'), st = sid ? styleById[sid] : normal;
+      if (st && /heading|t[íi]tulo|caption|legenda|toc|sum/i.test((attr(kid(st, 'name'), 'val') || '') + sid)) continue;
+      const sp2 = kid(pp, 'spacing') || sProp(st, 'pPr', 'spacing') || (defP && kid(defP, 'spacing'));
+      const ind = kid(pp, 'ind') || sProp(st, 'pPr', 'ind');
+      const left = ind ? +(attr(ind, 'left') || attr(ind, 'start') || 0) : 0, first = ind ? +(attr(ind, 'firstLine') || 0) : 0;
+      let sz = null, font = null;
+      for (const r of all(p, 'r')) { const rp = kid(r, 'rPr'); const n = (kid(r, 't') || {}).textContent ? kid(r, 't').textContent.length : 0; if (!n) continue;
+        const s1 = kid(rp, 'sz') ? +attr(kid(rp, 'sz'), 'val') : null; const f1 = fontOf(kid(rp, 'rFonts'));
+        sz = s1 || sz; font = f1 || font;
+        W2(0, fonts, f1 || fontOf(sProp(st, 'rPr', 'rFonts')) || fontOf(defR && kid(defR, 'rFonts')) || '', n); }
+      sz = sz || (sProp(st, 'rPr', 'sz') ? +attr(sProp(st, 'rPr', 'sz'), 'val') : (defR && kid(defR, 'sz') ? +attr(kid(defR, 'sz'), 'val') : 22));
+      if (left >= 1.5 * CM && first < 100) { if (left <= 6 * CM && !/apresentad[oa]|requisito|obten[çc][ãa]o do t[íi]tulo/i.test(t)) { W2(0, qinds, cm(left), t.length); W2(0, qsizes, sz / 2, t.length); } continue; }
+      W2(0, sizes, sz / 2, t.length);
+      if (sp2 && (!attr(sp2, 'lineRule') || attr(sp2, 'lineRule') === 'auto') && attr(sp2, 'line')) W2(0, lines, Math.round(+attr(sp2, 'line') / 240 * 100) / 100, t.length);
+      W2(0, inds, cm(first), t.length);
+      const jc = attr(kid(pp, 'jc') || sProp(st, 'pPr', 'jc'), 'val'); if (jc) W2(0, jcs, jc, t.length);
+    }
+    const top = m => { const e = Object.entries(m).filter(([k]) => k !== ''); e.sort((a, b) => b[1] - a[1]); return e.length ? e[0][0] : null; };
+    const f = top(fonts); if (f) { rules.font = /arial/i.test(f) ? 'Arial' : /times/i.test(f) ? 'Times New Roman' : f; if (/arial|times/i.test(f)) add('font', 'Fonte', rules.font, 'Fonte do texto do modelo'); else delete rules.font; }
+    const z = top(sizes); if (z) { rules.fontSize = +z; add('fontSize', 'Tamanho do texto', fmt(+z), 'Tamanho da fonte do texto do modelo'); }
+    const l = top(lines); if (l) { rules.lineSpacing = +l >= 1.4 && +l <= 1.6 ? 1.5 : +l; add('lineSpacing', 'Entrelinha do texto', fmt(rules.lineSpacing), 'Espaçamento entre linhas do texto do modelo'); }
+    const i = top(inds); if (i != null) { rules.indentCm = +i; add('indentCm', 'Recuo da primeira linha', fmt(+i) + ' cm', 'Recuo de parágrafo do modelo'); }
+    const q = top(qinds); if (q) { rules.quoteIndentCm = +q; add('quoteIndentCm', 'Recuo da citação longa', fmt(+q) + ' cm', 'Citação longa no modelo'); const qs = top(qsizes); if (qs && +qs < (rules.fontSize || 12)) { rules.smallSize = +qs; add('smallSize', 'Tamanho menor', fmt(+qs), 'Fonte da citação longa no modelo'); } }
+    // numeração das páginas: cabeçalho ou rodapé com campo PAGE
+    for (const fn of Object.keys(zip.files).filter(n => /^word\/(header|footer)\d*\.xml$/.test(n))) {
+      const x = await zip.file(fn).async('string'); if (!/PAGE/.test(x)) continue;
+      const hd = parse(x); const pg = all(hd.documentElement, 'p').find(p => /PAGE/.test(p.textContent + all(p, 'instrText').map(e => e.textContent).join('') + all(p, 'fldSimple').map(e => attr(e, 'instr')).join('')));
+      const jc = pg ? attr(kid(kid(pg, 'pPr'), 'jc'), 'val') : null;
+      rules.pageNumPos = (/footer/.test(fn) ? 'bottom' : 'top') + '-' + (jc === 'center' ? 'center' : 'right');
+      add('pageNumPos', 'Numeração das páginas', { 'top-right': 'canto superior direito', 'top-center': 'superior, ao centro', 'bottom-right': 'canto inferior direito', 'bottom-center': 'inferior, ao centro' }[rules.pageNumPos], 'Cabeçalho/rodapé do modelo');
+      break;
+    }
+    // referências: parágrafos depois do título REFERÊNCIAS
+    let ri = -1; paras.forEach((p, k) => { if (/^REFER[ÊE]NCIAS(\s+BIBLIOGR\S*)?\s*$/i.test(pText(p).trim())) ri = k; });
+    if (ri >= 0) {
+      const refs = paras.slice(ri + 1, ri + 12).filter(p => pText(p).trim().length > 30);
+      if (refs.length) {
+        const p0 = refs[0], pp = kid(p0, 'pPr'), st = attr(kid(pp, 'pStyle'), 'val') ? styleById[attr(kid(pp, 'pStyle'), 'val')] : normal;
+        const sp3 = kid(pp, 'spacing') || sProp(st, 'pPr', 'spacing'); const jc = attr(kid(pp, 'jc') || sProp(st, 'pPr', 'jc'), 'val');
+        if (sp3 && attr(sp3, 'line')) { rules.refsLine = +attr(sp3, 'line') >= 330 ? 1.5 : 1; add('refsLine', 'Entrelinha das referências', rules.refsLine === 1 ? 'simples' : '1,5', 'Referências do modelo'); }
+        if (jc) { rules.refsAlign = jc === 'both' ? 'both' : 'left'; add('refsAlign', 'Alinhamento das referências', rules.refsAlign === 'both' ? 'justificado' : 'à esquerda', 'Referências do modelo'); }
+      }
+    }
+    // título com caixa e centralização: estilo Título 1 centralizado?
+    const h1 = styleById.Heading1 || styles.find(st => /heading 1|t[íi]tulo 1/i.test(attr(kid(st, 'name'), 'val') || ''));
+    if (h1 && attr(sProp(h1, 'pPr', 'jc'), 'val') === 'center') { rules.headCenter = true; add('headCenter', 'Títulos de seção', 'centralizados', 'Estilo Título 1 do modelo'); }
+    return { rules, found };
+  }
+  // modelo em PDF: estimativa pelas posições do texto
+  function rulesFromTemplatePdf(pages) {
+    const rules = {}, found = []; const PT = 72 / 2.54;
+    const body = pages.slice(Math.min(2, pages.length - 1));
+    const xs = [], xe = [], ys = [], ye = [], hs = {};
+    let numTop = 0, numBot = 0, numCenter = 0, numRight = 0;
+    for (const pg of body) {
+      const its = pg.items.filter(i => i.str.trim()); if (its.length < 8) continue;
+      for (const it of its) { hs[Math.round(it.h)] = (hs[Math.round(it.h)] || 0) + it.str.length; }
+      const num = its.filter(i => /^\d{1,3}$/.test(i.str.trim()));
+      const cand = num.find(i => i.y < pg.height * 0.12 || i.y > pg.height * 0.9);
+      if (cand) { if (cand.y < pg.height * 0.12) numTop++; else numBot++; if (Math.abs(cand.x + cand.w / 2 - pg.width / 2) < 30) numCenter++; else numRight++; }
+      const rest = its.filter(i => i !== cand && i.str.length > 3);
+      if (!rest.length) continue;
+      xs.push(Math.min(...rest.map(i => i.x))); xe.push(pg.width - Math.max(...rest.map(i => i.x + i.w)));
+      ys.push(Math.min(...rest.map(i => i.y - i.h))); ye.push(pg.height - Math.max(...rest.map(i => i.y)));
+    }
+    const med = a => { if (!a.length) return null; const b = a.slice().sort((x, y) => x - y); return b[Math.floor(b.length / 2)]; };
+    const r1 = v => Math.round(v / PT * 2) / 2;
+    if (xs.length >= 2) {
+      const mn = a => Math.min(...a);
+      const est = { left: r1(med(xs)), right: r1(mn(xe)), top: r1(med(ys)), bottom: r1(mn(ye)) };
+      const def = { top: 3, left: 3, bottom: 2, right: 2 }, ok = k => est[k] >= 1 && est[k] <= 5;
+      if (['left', 'top'].every(ok)) {
+        rules.margins = {}; const miss = [];
+        for (const k of ['top', 'left', 'bottom', 'right']) { if (ok(k)) rules.margins[k] = est[k]; else { rules.margins[k] = def[k]; miss.push(k); } }
+        const f = v => String(v).replace('.', ',');
+        found.push({ field: 'margins', label: 'Margens', value: 'superior ' + f(rules.margins.top) + ' · esquerda ' + f(rules.margins.left) + ' · inferior ' + f(rules.margins.bottom) + ' · direita ' + f(rules.margins.right) + ' cm (estimadas' + (miss.length ? '; ' + miss.map(k => ({ top: 'superior', left: 'esquerda', bottom: 'inferior', right: 'direita' })[k]).join(' e ') + ' no padrão ABNT' : '') + ')', sentence: 'Medido pela posição do texto nas páginas do modelo em PDF' });
+      }
+    }
+    const topH = Object.entries(hs).sort((a, b) => b[1] - a[1])[0];
+    if (topH && +topH[0] >= 9 && +topH[0] <= 14) { rules.fontSize = +topH[0]; found.push({ field: 'fontSize', label: 'Tamanho do texto', value: String(rules.fontSize) + ' (estimado)', sentence: 'Medido pela altura do texto no PDF' }); }
+    if (numTop + numBot >= 2) { rules.pageNumPos = (numTop >= numBot ? 'top' : 'bottom') + '-' + (numCenter > numRight ? 'center' : 'right'); found.push({ field: 'pageNumPos', label: 'Numeração das páginas', value: rules.pageNumPos.replace('top-right', 'canto superior direito').replace('top-center', 'superior, ao centro').replace('bottom-right', 'canto inferior direito').replace('bottom-center', 'inferior, ao centro'), sentence: 'Posição dos números de página no PDF' }); }
+    return { rules, found };
+  }
+
+  const api = { rulesFromManualText, rulesFromTemplateDocx, rulesFromTemplatePdf, looksLikeTemplate, extractPdfPages, formatDocx, buildDocxFromBlocks, blocksFromPdfPages, parseAuthors };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.NormaPronta = api;
 })(typeof window !== 'undefined' ? window : globalThis);

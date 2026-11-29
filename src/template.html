@@ -47,7 +47,7 @@ fieldset{border:0;padding:0;margin:0 0 18px}legend{font-weight:600;margin-bottom
 .chk{display:flex;gap:10px;align-items:flex-start;padding:7px 0;font-size:15px;cursor:pointer}
 .chk input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--red);flex:none}.chk em{display:block;font-style:normal;color:var(--mute);font-size:13px}
 button,.btn{font:600 16px/1 "IBM Plex Sans",sans-serif;min-height:48px;padding:0 20px;border-radius:6px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);cursor:pointer}
-button.ghost{background:transparent;color:var(--ink)}button:disabled{opacity:.45;cursor:not-allowed}
+button.ghost,.btn.ghost{background:transparent;color:var(--ink)}.btn{display:inline-flex;align-items:center;justify-content:center;user-select:none}.vh{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;opacity:0}button:disabled{opacity:.45;cursor:not-allowed}
 button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
 .go{width:100%;background:var(--red);border-color:var(--red);color:#fff;font-size:17px}
 .status{margin-top:12px;font-size:14px;color:var(--mute);min-height:1.4em}
@@ -112,17 +112,17 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
           <div class="filecard" id="filecard"><span id="fname"></span></div>
         </div>
       </div>
-      <input type="file" id="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+      <input type="file" id="file" class="vh" tabindex="-1" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
     </div>
 
     <form class="panel" id="opts">
       <fieldset class="rules"><legend>Regras da instituição</legend>
         <div class="profrow">
           <select id="prof" aria-label="Perfil de regras"></select>
-          <button type="button" class="ghost" id="readManual">Ler manual</button>
+          <label for="manualFile" class="btn ghost" id="readManual" tabindex="0" role="button">Ler manual ou modelo</label>
         </div>
-        <input type="file" id="manualFile" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
-        <p class="note" style="margin-top:8px">Envie o manual da faculdade em PDF ou Word: o app encontra as regras de formatação e preenche tudo abaixo. Confira e salve como perfil.</p>
+        <input type="file" id="manualFile" class="vh" tabindex="-1" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        <p class="note" style="margin-top:8px">Envie o manual ou o modelo de trabalho da faculdade, em PDF ou Word. O app reconhece qual dos dois é: no manual, lê as regras escritas; no modelo, lê a formatação do próprio arquivo. Confira e salve como perfil.</p>
         <div id="manualOut" class="manual" aria-live="polite"></div>
         <details id="rulesBox">
           <summary>Ver e ajustar as regras</summary>
@@ -186,7 +186,7 @@ footer{color:var(--mute);font-size:14px}footer p{max-width:80ch}
         <button type="button" class="ghost" id="again">Formatar outro arquivo</button>
       </div>
       <p class="note" id="prevNote">A prévia é um PDF só de imagens, com “PRÉVIA — SEM VALOR ACADÊMICO” gravado em cada página: dá para conferir, mas não para editar nem entregar. <button type="button" class="linkbtn" id="prevPdfBtn">Prefere a prévia idêntica ao Word? Envie o PDF salvo pelo Word.</button></p>
-      <input type="file" id="prevPdfFile" accept=".pdf,application/pdf" hidden>
+      <input type="file" id="prevPdfFile" class="vh" tabindex="-1" accept=".pdf,application/pdf">
       <p class="note" id="dlnote">Abra no Word e aceite “atualizar campos” para o sumário recalcular as páginas. Para entregar em PDF, use Arquivo › Salvar como › PDF.</p>
       <div class="sum" id="extraBox" hidden>
         <h3>Ajustes extras encontrados neste arquivo</h3>
@@ -339,23 +339,34 @@ $('delProf').addEventListener('click', () => {
   delete profiles[n]; delete $('delProf').dataset.confirm; store.set('profiles', profiles); store.set('lastProf', ''); writeRules(ABNT); $('profName').value = ''; fillProfiles('');
   $('profMsg').textContent = 'Perfil “' + n + '” excluído.';
 });
-$('readManual').addEventListener('click', () => $('manualFile').click());
+$('readManual').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('manualFile').click(); } });
 $('manualFile').addEventListener('change', async () => {
   const f = $('manualFile').files[0]; if (!f) return;
-  const out = $('manualOut'); out.innerHTML = '<p class="note">Lendo o manual…</p>';
+  const out = $('manualOut'); out.innerHTML = '<p class="note">Lendo o arquivo…</p>';
   try {
-    const buf = await f.arrayBuffer(); let text = '';
+    const buf = await f.arrayBuffer(); let text = '', zip = null, pages = null;
     if (/\.pdf$/i.test(f.name)) {
       if (!window.pdfjsLib) throw new Error('Leitor de PDF indisponível. Recarregue a página.');
-      const pages = await NormaPronta.extractPdfPages(window.pdfjsLib, new Uint8Array(buf), (n, t) => { out.innerHTML = '<p class="note">Lendo o manual: página ' + n + ' de ' + t + '…</p>'; });
+      pages = await NormaPronta.extractPdfPages(window.pdfjsLib, new Uint8Array(buf), (n, t) => { out.innerHTML = '<p class="note">Lendo: página ' + n + ' de ' + t + '…</p>'; }, { light: true, maxPages: 120 });
       text = NormaPronta.blocksFromPdfPages(pages).map(b => b.runs.map(r => r.t).join('')).join('\n');
     } else if (/\.docx$/i.test(f.name)) {
-      const z = await JSZip.loadAsync(buf); const xml = await z.file('word/document.xml').async('string');
+      zip = await JSZip.loadAsync(buf); const xml = await zip.file('word/document.xml').async('string');
       const d = new DOMParser().parseFromString(xml, 'application/xml');
       text = Array.from(d.getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p')).map(p => Array.from(p.getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 't')).map(t => t.textContent).join('')).join('\n');
-    } else throw new Error('Envie o manual em PDF ou .docx.');
-    if (text.replace(/\s/g, '').length < 200) throw new Error('Não encontrei texto neste arquivo. Se for um PDF digitalizado (imagem), preencha as regras à mão.');
-    const { rules, found } = NormaPronta.rulesFromManualText(text);
+    } else throw new Error('Envie o manual ou modelo em PDF ou .docx.');
+    if (text.replace(/\s/g, '').length < 80 && !zip) throw new Error('Não encontrei texto neste arquivo. Se for um PDF digitalizado (imagem), preencha as regras à mão.');
+    // manual (regras escritas) ou modelo (arquivo já formatado)?
+    const man = NormaPronta.rulesFromManualText(text);
+    const hints = NormaPronta.looksLikeTemplate(text);
+    const isModel = man.found.length < 3 || (hints >= 2 && man.found.length < 6);
+    let rules = man.rules, found = man.found, kind = 'manual';
+    if (isModel) {
+      const tp = zip ? await NormaPronta.rulesFromTemplateDocx(zip, DOMParser) : NormaPronta.rulesFromTemplatePdf(pages);
+      // a formatação do modelo manda; o que estiver escrito nele completa
+      rules = Object.assign({}, man.rules, tp.rules);
+      found = tp.found.concat(man.found.filter(x => !tp.found.some(y => y.field === x.field)));
+      kind = zip ? 'modelo' : 'modelo em PDF';
+    }
     const r = Object.assign({}, ABNT, { h: JSON.parse(JSON.stringify(ABNT.h)) });
     if (rules.font) r.font = rules.font; if (rules.fontSize) r.fs = rules.fontSize; if (rules.smallSize) r.ss = rules.smallSize; if (rules.lineSpacing) r.ls = rules.lineSpacing;
     if (rules.margins) { r.mt = rules.margins.top; r.ml = rules.margins.left; r.mb = rules.margins.bottom; r.mr = rules.margins.right; }
@@ -367,10 +378,11 @@ $('manualFile').addEventListener('change', async () => {
     $('profName').value = f.name.replace(/\.(pdf|docx)$/i, '').replace(/[_-]+/g, ' ').slice(0, 40);
     const all = [['margins', 'Margens'], ['font', 'Fonte'], ['fontSize', 'Tamanho do texto'], ['smallSize', 'Tamanho menor'], ['lineSpacing', 'Entrelinha do texto'], ['indentCm', 'Recuo do parágrafo'], ['quoteIndentCm', 'Recuo da citação longa'], ['pageNumPos', 'Numeração das páginas'], ['refsLine', 'Entrelinha das referências'], ['refsAlign', 'Alinhamento das referências']];
     const miss = all.filter(([k]) => !found.some(x => x.field === k)).map(([, l]) => l);
-    out.innerHTML = '<p><strong>' + found.length + ' regra(s) encontrada(s) no manual.</strong> Confira cada uma e salve o perfil.</p>' +
+    const head = kind === 'manual' ? 'Identifiquei um <b>manual</b>: li as regras escritas nele.' : kind === 'modelo' ? 'Identifiquei um <b>modelo de trabalho</b>: li as regras da formatação do próprio arquivo.' : 'Identifiquei um <b>modelo em PDF</b>: as medidas são estimadas pela posição do texto; se tiver o modelo em Word, prefira.';
+    out.innerHTML = '<p>' + head + '</p><p><strong>' + found.length + ' regra(s) encontrada(s).</strong> Confira cada uma e salve o perfil.</p>' +
       '<ul>' + found.map(x => '<li><b>' + esc(x.label) + ': ' + esc(x.value) + '</b><q>' + esc(x.sentence) + '</q></li>').join('') + '</ul>' +
-      (miss.length ? '<p class="miss">Não encontrei no manual, mantive o padrão ABNT: ' + esc(miss.join(', ')) + '.</p>' : '');
-  } catch (err) { out.innerHTML = '<p class="note">' + esc(err.message || 'Não consegui ler o manual.') + '</p>'; }
+      (miss.length ? '<p class="miss">Não encontrei ' + (kind === 'manual' ? 'no manual' : 'no modelo') + ', mantive o padrão ABNT: ' + esc(miss.join(', ')) + '.</p>' : '');
+  } catch (err) { out.innerHTML = '<p class="note">' + esc(err.message || 'Não consegui ler o arquivo.') + '</p>'; }
   $('manualFile').value = '';
 });
 { const last = store.get('lastProf', ''); writeRules(last && profiles[last] ? profiles[last] : ABNT); $('profName').value = last && profiles[last] ? last : ''; fillProfiles(last); }
