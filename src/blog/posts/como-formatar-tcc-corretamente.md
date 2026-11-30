@@ -86,7 +86,7 @@ Se o número da introdução não bater com a contagem desde a folha de rosto, a
 - Alinhadas **à esquerda**, em **espaço simples**, separadas por **uma linha em branco**.
 - Em **ordem alfabética**, com o SOBRENOME do autor em maiúsculas e o título em destaque.
 
-Exemplo de livro: SILVA, João Carlos. **A forma do texto acadêmico**: guia prático. 2. ed. São Paulo: Atlas, 2020.
+Os modelos de livro, artigo, site, lei e outros estão no guia de [referências ABNT com exemplos](/blog/referencias-abnt-exemplos-livro-artigo-site/).
 
 ## 9. Confira a ordem dos elementos
 

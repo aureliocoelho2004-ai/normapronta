@@ -3,7 +3,6 @@ title: Referências ABNT com exemplos: livro, artigo, site e mais (NBR 6023:2025
 slug: referencias-abnt-exemplos-livro-artigo-site
 description: Modelos prontos de referências ABNT para livro, capítulo, artigo de revista, site, TCC, lei e vídeo, com as regras de apresentação e o que mudou na NBR 6023:2025.
 date: 2026-11-30
-draft: true
 tldr: Na NBR 6023, a referência começa pelo SOBRENOME do autor em maiúsculas, seguido do prenome, depois o título com destaque (negrito ou itálico), edição, local, editora e ano. Documentos on-line levam "Disponível em:" com o endereço e "Acesso em:" com dia, mês abreviado e ano. As referências ficam alinhadas à esquerda, em espaço simples e separadas por uma linha em branco. A edição de 2025 tornou o ISSN opcional e passou a incluir a e-localização em artigos eletrônicos.
 category: Guias práticos
 faq:
